@@ -206,6 +206,11 @@ export type ActiveGameManagerEvents = {
    * server being started.
    */
   gameWindowShown: [gameId: string]
+  /**
+   * The user clicked or pressed a key in a game's window, which the game was asked to report
+   * ({@link ActiveGameManager.reportNextInput}).
+   */
+  gameInput: [gameId: string]
   replaySaved: [gameId: string, path: string]
   resendReplay: [request: ResendReplayRequest]
   replayDiagnosticsRequested: [request: ReplayDiagnosticsRequest]
@@ -662,6 +667,10 @@ export class ActiveGameManager extends EventEmitter<ActiveGameManagerEvents> {
     this.emit('gameWindowShown', gameId)
   }
 
+  handleGameInput(gameId: string) {
+    this.emit('gameInput', gameId)
+  }
+
   handleGameStart(gameId: string) {
     const game = this.gameFor(gameId)
     if (game) {
@@ -1028,6 +1037,23 @@ export class ActiveGameManager extends EventEmitter<ActiveGameManagerEvents> {
         game.config = { ...game.config, blockedUsers }
       }
       this.emit('gameCommand', game.id, 'blockedUsers', blockedUsers)
+    }
+  }
+
+  /**
+   * Asks the game `gameId`, or with none every game, to report the user's next click or key press
+   * in its window, once, as `gameInput`. A game process that hasn't connected yet never gets the
+   * request.
+   */
+  reportNextInput(gameId?: string) {
+    if (gameId !== undefined) {
+      this.emit('gameCommand', gameId, 'reportNextInput')
+      return
+    }
+    const games = this.activeGame ? [this.activeGame] : []
+    games.push(...this.watchOnlyGames.values())
+    for (const game of games) {
+      this.emit('gameCommand', game.id, 'reportNextInput')
     }
   }
 

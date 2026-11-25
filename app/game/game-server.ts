@@ -122,6 +122,9 @@ export class GameServer {
       case '/game/windowShown':
         this.activeGameManager.handleGameWindowShown(gameId)
         break
+      case '/game/input':
+        this.activeGameManager.handleGameInput(gameId)
+        break
       case '/game/start':
         this.activeGameManager.handleGameStart(gameId)
         break

@@ -495,6 +495,15 @@ describe('ActiveGameManager block list updates', () => {
       ['game-1', 'reportResult', result],
     ])
   })
+
+  it('relays a game window input report', () => {
+    const inputs: string[] = []
+    manager.on('gameInput', gameId => inputs.push(gameId))
+
+    manager.handleGameInput('game-1')
+
+    expect(inputs).toEqual(['game-1'])
+  })
 })
 
 describe('ActiveGameManager watch-only games', () => {
@@ -671,6 +680,20 @@ describe('ActiveGameManager watch-only games', () => {
       expect(commands).toEqual([
         ['game-1', 'blockedUsers', [makeSbUserId(5)]],
         ['replay-1', 'blockedUsers', [makeSbUserId(5)]],
+      ])
+    })
+
+    it('asks every game, or only the one named, to report the next input in its window', () => {
+      manager.setGameConfig(replayConfigFor('replay-1'))
+      manager.setGameConfig(configFor('game-1'))
+
+      manager.reportNextInput()
+      manager.reportNextInput('replay-1')
+
+      expect(commands).toEqual([
+        ['game-1', 'reportNextInput'],
+        ['replay-1', 'reportNextInput'],
+        ['replay-1', 'reportNextInput'],
       ])
     })
 

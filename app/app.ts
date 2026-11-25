@@ -58,6 +58,7 @@ import { parseReplayChat, parseReplayMetadata } from './replay-library/replay-pa
 import { LocalSettingsManager, ScrSettingsManager } from './settings'
 import type { NewInstanceNotification } from './single-instance'
 import SystemTray from './system-tray'
+import { TaskbarFlash } from './taskbar-flash'
 import { hideToTray, showWindow } from './tray-window'
 import { getUserDataPath } from './user-data-path'
 import { DEFAULT_IDLE_THRESHOLD_MS, UserIdleWatcher } from './user-idle-watcher'
@@ -223,6 +224,11 @@ let discordPresence: DiscordPresence | undefined
 let twitchOauthFlowActive = false
 // Settles the in-flight Twitch OAuth flow early (set while one is running).
 let cancelActiveTwitchOauthFlow: (() => void) | undefined
+
+const taskbarFlash = new TaskbarFlash(
+  () => mainWindow,
+  gameId => container.resolve(ActiveGameManager).reportNextInput(gameId),
+)
 
 export function notifyNewInstance(data: NewInstanceNotification) {
   logger.info('Another instance was launched, handing off to this one')
@@ -822,7 +828,7 @@ function setupIpc(localSettings: LocalSettingsManager, scrSettings: ScrSettingsM
       }
 
       if (data.urgent && data.flashTaskbar) {
-        mainWindow.flashFrame(true)
+        taskbarFlash.start()
       }
     }
   })
@@ -835,7 +841,7 @@ function setupIpc(localSettings: LocalSettingsManager, scrSettings: ScrSettingsM
 
   ipcMain.on('userAttentionRequired', event => {
     if (mainWindow && !mainWindow.isFocused()) {
-      mainWindow.flashFrame(true)
+      taskbarFlash.start()
     }
   })
 
@@ -930,7 +936,8 @@ function setupIpc(localSettings: LocalSettingsManager, scrSettings: ScrSettingsM
     .on('gameProcessLaunching', gameId => {
       gameWindowMinimizer.gameLaunching(gameId)
     })
-    .on('gameWindowShown', () => {
+    .on('gameWindowShown', gameId => {
+      taskbarFlash.gameWindowShown(gameId)
       // Waiting for the game's window keeps the app on screen (and in the foreground, so the game
       // can take the foreground from it) for as long as the game is waiting on a game server.
       // A background test instance is already behind the user's windows, and bringing it back
@@ -951,6 +958,9 @@ function setupIpc(localSettings: LocalSettingsManager, scrSettings: ScrSettingsM
     })
     .on('gameProcessEnded', gameId => {
       gameWindowMinimizer.gameEnded(gameId)
+    })
+    .on('gameInput', () => {
+      taskbarFlash.stop()
     })
     .on('gameStatus', status => {
       TypedIpcSender.from(mainWindow?.webContents).send('activeGameStatus', status)
@@ -1534,7 +1544,7 @@ async function createWindow() {
       if (systemTray) {
         systemTray.clearTransientUnreadIcon()
       }
-      mainWindow?.flashFrame(false)
+      taskbarFlash.stop()
       TypedIpcSender.from(mainWindow?.webContents).send('windowFocusChanged', true)
     })
     .on('blur', () => {

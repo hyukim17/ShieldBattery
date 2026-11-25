@@ -112,6 +112,9 @@ pub enum GameStateMessage {
     SetBlockedUsers(Vec<SbUserId>),
     /// The app couldn't save a block or unblock made with an in-game chat command.
     BlockRequestFailed(BlockRequestFailed),
+    /// The app wants to hear about the user's next click or key press in the game window (see
+    /// `forge::report_next_input`).
+    ReportNextInput,
     ReportResult(crate::app_messages::ReportResult),
     SetServerConfig(ServerConfig),
     SetupGame(Box<GameSetupInfo>),
@@ -921,6 +924,9 @@ impl GameState {
             BlockRequestFailed(failure) => {
                 get_bw().block_request_failed(&failure);
             }
+            ReportNextInput => {
+                crate::forge::report_next_input();
+            }
             ReportResult(result) => {
                 get_bw().report_result(&result);
             }
@@ -1201,7 +1207,7 @@ impl GameState {
     ) -> Pin<Box<dyn Future<Output = ()> + Send + 's>> {
         use crate::game_thread::GameThreadMessage::*;
         match message {
-            WindowMove(..) | WindowShown => (),
+            WindowMove(..) | WindowShown | UserInput => (),
             ReplaySaved(..) => (),
             SetUserBlocked { .. } | ReportPlayer(..) => (),
             MinimapSettings {

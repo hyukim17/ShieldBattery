@@ -153,6 +153,9 @@ pub enum GameThreadMessage {
     WindowMove(i32, i32, i32, i32),
     /// The game window was shown for the first time.
     WindowShown,
+    /// The user clicked or pressed a key in the game window, after the app asked to hear about it
+    /// ([`forge::report_next_input`]).
+    UserInput,
     /// Storm player id (which stays stable) -> game player id mapping.
     /// Once this message is sent, any game player ids used so far should be
     /// considered invalid and updated to match this mapping.

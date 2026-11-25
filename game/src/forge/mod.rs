@@ -79,6 +79,8 @@ static FAKE_PRIMARY_MONITOR: AtomicBool = AtomicBool::new(false);
 static SUPPRESS_SCR_CURSOR_MOVES: AtomicBool = AtomicBool::new(false);
 /// Set by [`BACKGROUND_ENV_VAR`]. See [`stay_in_background`].
 static BACKGROUND: AtomicBool = AtomicBool::new(false);
+/// Set by [`report_next_input`] until the user's next click or key press in the game window.
+static REPORT_NEXT_INPUT: AtomicBool = AtomicBool::new(false);
 /// Set to `1` to launch the game in the background, for test games run on a machine someone else is
 /// using: the game window opens behind other windows without taking focus, and the game leaves the
 /// OS cursor alone until someone brings its window to the foreground.
@@ -155,6 +157,13 @@ unsafe extern "system" fn wnd_proc_scr(
 
         let ret = with_scr_hooks_disabled(|| {
             gamma::handle_window_message(window, msg, wparam);
+            if is_user_input(msg)
+                && is_forge_window(window)
+                && REPORT_NEXT_INPUT.load(Ordering::Relaxed)
+                && REPORT_NEXT_INPUT.swap(false, Ordering::AcqRel)
+            {
+                send_game_msg_to_async(GameThreadMessage::UserInput);
+            }
             if raw_mouse::drops_message(window, msg) {
                 return Some(0);
             }
@@ -539,6 +548,28 @@ pub fn game_window_handle() -> Option<HWND> {
 /// time the game's message pump emptied the queue. Free to call, unlike asking Windows.
 pub fn game_window_in_front() -> bool {
     mouse_speed::in_front().0
+}
+
+/// Has the game window tell the app about the user's next click or key press in it, once
+/// ([`GameThreadMessage::UserInput`]). The app takes it as the user having seen what it flashes its
+/// taskbar entry for, which the window coming to the front doesn't show: the game brings its window
+/// forward by itself when it starts.
+pub fn report_next_input() {
+    REPORT_NEXT_INPUT.store(true, Ordering::Release);
+}
+
+/// Whether a window message is a click or key press by the user. Clicks come as these messages
+/// even while the mouse is taken as raw input, which [`raw_mouse`] turns back into them.
+fn is_user_input(msg: u32) -> bool {
+    matches!(
+        msg,
+        WM_KEYDOWN
+            | WM_SYSKEYDOWN
+            | WM_LBUTTONDOWN
+            | WM_RBUTTONDOWN
+            | WM_MBUTTONDOWN
+            | WM_XBUTTONDOWN
+    )
 }
 
 /// How many times the game window has come in front or left it, as [`game_window_in_front`] saw.
@@ -1453,8 +1484,9 @@ pub fn restore_saved_window_pos() {
 #[cfg(test)]
 mod test {
     use winapi::shared::windef::RECT;
+    use winapi::um::winuser::{WM_KEYUP, WM_LBUTTONDOWN, WM_MOUSEMOVE, WM_SYSKEYDOWN};
 
-    use super::point_inside;
+    use super::{is_user_input, point_inside};
 
     const WINDOW: RECT = RECT {
         left: 100,
@@ -1462,6 +1494,14 @@ mod test {
         right: 1380,
         bottom: 1010,
     };
+
+    #[test]
+    fn clicks_and_key_presses_are_user_input() {
+        assert!(is_user_input(WM_LBUTTONDOWN));
+        assert!(is_user_input(WM_SYSKEYDOWN));
+        assert!(!is_user_input(WM_MOUSEMOVE));
+        assert!(!is_user_input(WM_KEYUP));
+    }
 
     #[test]
     fn point_well_inside_stays() {
