@@ -26,7 +26,7 @@ mod snapshot;
 mod timeline;
 mod unit_value;
 
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 
 use bw_dat::{TechId, UnitId, UpgradeId};
 use overlay_ui::observer::{GraphSeries, RaceView, Significance, TimelineEventKind, advantage};
@@ -38,7 +38,7 @@ pub(crate) use snapshot::{
 };
 pub(crate) use unit_value::DatUnits;
 
-use snapshot::{PlayerSnapshot, ResearchLevels};
+use snapshot::{PlayerSnapshot, ResearchLevels, RosterUnit};
 use timeline::Baseline;
 use unit_value::{
     HalfCost, ResearchCatalog, UnitCatalog, counted_from_creation, counts_as_army, invested_cost,
@@ -217,6 +217,10 @@ pub struct GameStats {
     /// The research every player had as the first sample found it, which they were given rather
     /// than paid for: a melee game hands each race a few technologies from the start.
     research_at_start: Option<ResearchLevels>,
+    /// Every unit seen to change hands, Mind Control's, as (the frame of the sample that found it,
+    /// its unique id), oldest first. It is its old owner's loss and its new owner's gain of nothing,
+    /// so it counts toward nobody's score from then on.
+    taken: Vec<(u32, u32)>,
     /// The frame `control_groups` and `vision` were read on.
     current_state_frame: Option<u32>,
     /// The last frame of the replay being watched, after which nothing more is sampled.
@@ -291,6 +295,7 @@ impl GameStats {
             control_groups: Default::default(),
             vision: None,
             research_at_start: None,
+            taken: Vec::new(),
             current_state_frame: None,
             end_frame: None,
             generation: 0,
@@ -387,11 +392,14 @@ impl GameStats {
             }
         }
         let events_forgotten = self.events.len() != events_before;
+        if let Some(newest) = self.baselines.back() {
+            record_taken(&newest.roster, &snapshot.roster, frame, &mut self.taken);
+        }
         let research_at_start = self
             .research_at_start
             .get_or_insert_with(|| snapshot.research.clone());
         let mut players = player_samples(&snapshot, catalog);
-        let owned = owned_by_player(&snapshot, research_at_start, catalog);
+        let owned = owned_by_player(&snapshot, research_at_start, &self.taken, catalog);
         for (player, sample) in players.iter_mut().enumerate() {
             (sample.owned_minerals, sample.owned_gas) = owned[player].whole();
             sample.tiles_seen = self
@@ -490,6 +498,8 @@ impl GameStats {
             .retain(|event| event.frame < frame && event.recorded < frame);
         self.deaths
             .truncate(self.deaths.partition_point(|death| death.frame < frame));
+        self.taken
+            .truncate(self.taken.partition_point(|&(taken, _)| taken < frame));
         while self
             .baselines
             .back()
@@ -878,23 +888,56 @@ fn player_samples(snapshot: &GameSnapshot, catalog: &impl UnitCatalog) -> [Sampl
     })
 }
 
+/// Adds to `taken` every unit in `after` that a different player owned in `before`, both rosters
+/// sorted by unique id, stamped with `frame`.
+fn record_taken(
+    before: &[RosterUnit],
+    after: &[RosterUnit],
+    frame: u32,
+    taken: &mut Vec<(u32, u32)>,
+) {
+    for unit in after {
+        let changed_hands = before
+            .binary_search_by_key(&unit.unique_id, |earlier| earlier.unique_id)
+            .is_ok_and(|index| before[index].player != unit.player);
+        if changed_hands && !taken.iter().any(|&(_, id)| id == unit.unique_id) {
+            taken.push((frame, unit.unique_id));
+        }
+    }
+}
+
 /// What every player owns, all told, for the score their chance of winning is read from: every
 /// living unit at what it cost (see [`owned_cost`]), what every egg and morph underway is becoming,
-/// and every upgrade and technology researched or underway past what they started with.
+/// every unit paid for in a queue, and every upgrade and technology researched or underway past
+/// what they started with. A unit that changed hands (`taken`) counts for nobody, and the second
+/// end of a pair of Nydus Canals for nothing.
 fn owned_by_player(
     snapshot: &GameSnapshot,
     research_at_start: &ResearchLevels,
+    taken: &[(u32, u32)],
     catalog: &(impl UnitCatalog + ResearchCatalog),
 ) -> [HalfCost; MAX_PLAYERS] {
+    let taken: HashSet<u32> = taken.iter().map(|&(_, id)| id).collect();
+    let free: HashSet<u32> = snapshot.nydus_exits.iter().copied().collect();
     let mut owned = [HalfCost::default(); MAX_PLAYERS];
+    let mut add = |player: u8, cost: HalfCost| {
+        if let Some(total) = owned.get_mut(player as usize) {
+            *total = total.add(cost);
+        }
+    };
     for unit in &snapshot.roster {
-        if let Some(total) = owned.get_mut(unit.player as usize) {
-            *total = total.add(owned_cost(catalog, unit.unit_id));
+        if !taken.contains(&unit.unique_id) && !free.contains(&unit.unique_id) {
+            add(unit.player, owned_cost(catalog, unit.unit_id));
         }
     }
     for morph in &snapshot.morphs {
-        if let Some(total) = owned.get_mut(morph.player as usize) {
-            *total = total.add(morph_cost(catalog, morph.from, morph.into));
+        if !taken.contains(&morph.unique_id) {
+            add(morph.player, morph_cost(catalog, morph.from, morph.into));
+        }
+    }
+    for queued in &snapshot.queued {
+        if !taken.contains(&queued.trainer) {
+            add(queued.player, owned_cost(catalog, queued.unit_id));
         }
     }
     for (player, total) in owned.iter_mut().enumerate() {
@@ -1017,7 +1060,7 @@ mod tests {
     use bw_dat::unit;
     use overlay_ui::observer::FightDegree;
 
-    use super::snapshot::{BuildingSite, DepotSite, Morph, ResearchLevels, RosterUnit};
+    use super::snapshot::{BuildingSite, DepotSite, Morph, Queued, ResearchLevels, RosterUnit};
     use super::unit_value::tests::FakeUnits;
     use super::*;
 
@@ -1047,6 +1090,8 @@ mod tests {
             vision: None,
             roster: Vec::new(),
             morphs: Vec::new(),
+            queued: Vec::new(),
+            nydus_exits: Vec::new(),
         }
     }
 
@@ -1614,6 +1659,7 @@ mod tests {
         ];
         later.morphs = vec![Morph {
             player: 0,
+            unique_id: 2,
             from: unit::EGG,
             into: unit::ZERGLING,
         }];
@@ -1624,6 +1670,69 @@ mod tests {
         // two levels 100/100 and 150/150.
         assert_eq!((sample.owned_minerals, sample.owned_gas), (650, 350));
         assert_eq!((sample.bank_minerals, sample.bank_gas), (75, 0));
+    }
+
+    /// Player `player`'s owned minerals and gas as `stats` last sampled them.
+    fn owned(stats: &GameStats, player: u8) -> (u32, u32) {
+        let sample = stats
+            .as_of(u32::MAX)
+            .latest(player)
+            .copied()
+            .expect("sampled");
+        (sample.owned_minerals, sample.owned_gas)
+    }
+
+    #[test]
+    fn queued_units_are_owned_and_a_nydus_pair_was_bought_once() {
+        let units = FakeUnits::standard();
+        let mut stats = GameStats::new();
+        let mut game = snapshot(SECOND);
+        game.roster = vec![
+            standing(1, 0, unit::BARRACKS),
+            standing(2, 0, unit::MARINE),
+            standing(3, 1, unit::NYDUS_CANAL),
+            standing(4, 1, unit::NYDUS_CANAL),
+        ];
+        // Two more Marines queued behind the one in training.
+        game.queued = vec![
+            Queued {
+                player: 0,
+                trainer: 1,
+                unit_id: unit::MARINE,
+            };
+            2
+        ];
+        game.nydus_exits = vec![4];
+        stats.apply(game, Resimulation::Identical, &units);
+        assert_eq!(owned(&stats, 0), (150 + 3 * 50, 0));
+        // A canal and its drone, once for the pair.
+        assert_eq!(owned(&stats, 1), (150 + 50, 0));
+    }
+
+    #[test]
+    fn a_unit_taken_by_mind_control_counts_for_nobody_from_then_on() {
+        let units = FakeUnits::standard();
+        let mut stats = GameStats::new();
+        // A Barracks each, and a Marine owned by `owner`, or dead.
+        let game = |frame: u32, owner: Option<u8>| {
+            let mut snapshot = snapshot(frame);
+            snapshot.roster = vec![
+                standing(1, 0, unit::BARRACKS),
+                standing(2, 1, unit::BARRACKS),
+            ];
+            if let Some(owner) = owner {
+                snapshot.roster.push(standing(7, owner, unit::MARINE));
+            }
+            snapshot
+        };
+        stats.apply(game(SECOND, Some(1)), Resimulation::Identical, &units);
+        assert_eq!((owned(&stats, 0), owned(&stats, 1)), ((150, 0), (200, 0)));
+        // Player 0 takes the Marine: player 1 has lost it, player 0 has gained nothing.
+        stats.apply(game(2 * SECOND, Some(0)), Resimulation::Identical, &units);
+        assert_eq!((owned(&stats, 0), owned(&stats, 1)), ((150, 0), (150, 0)));
+        // It dies under player 0, who loses nothing for it.
+        stats.apply(game(3 * SECOND, None), Resimulation::Identical, &units);
+        assert_eq!((owned(&stats, 0), owned(&stats, 1)), ((150, 0), (150, 0)));
     }
 
     #[test]

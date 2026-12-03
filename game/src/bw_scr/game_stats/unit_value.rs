@@ -313,6 +313,7 @@ pub mod tests {
                 (unit::SPIRE, (building, 200, 150)),
                 (unit::GREATER_SPIRE, (building, 100, 150)),
                 (unit::SPAWNING_POOL, (building, 200, 0)),
+                (unit::NYDUS_CANAL, (building, 150, 0)),
                 (unit::CREEP_COLONY, (building, 75, 0)),
                 (unit::SUNKEN_COLONY, (building, 50, 0)),
                 (unit::EGG, (0, 1, 1)),

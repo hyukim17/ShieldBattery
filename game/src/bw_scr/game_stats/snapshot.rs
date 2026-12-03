@@ -49,6 +49,21 @@ pub struct GameSnapshot {
     pub roster: Vec<RosterUnit>,
     /// Every unit partway through turning into another, and what it is becoming.
     pub morphs: Vec<Morph>,
+    /// Every unit paid for in a building's queue that is not a unit yet.
+    pub queued: Vec<Queued>,
+    /// The second end of every linked pair of Nydus Canals, by unique id: a canal places its exit
+    /// for nothing, so a pair was bought once.
+    pub nydus_exits: Vec<u32>,
+}
+
+/// A unit paid for in a building's, Carrier's or Reaver's queue that is not a unit yet: every one
+/// behind the unit in production, and the front one too while production waits (for supply).
+#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+pub struct Queued {
+    pub player: u8,
+    /// The unique id of the unit whose queue it is in.
+    pub trainer: u32,
+    pub unit_id: UnitId,
 }
 
 /// A unit partway through turning into another: an egg about to hatch, a lurker egg or a cocoon, or
@@ -57,6 +72,7 @@ pub struct GameSnapshot {
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
 pub struct Morph {
     pub player: u8,
+    pub unique_id: u32,
     /// What the game counts it as until it is done.
     pub from: UnitId,
     pub into: UnitId,
@@ -306,6 +322,8 @@ pub unsafe fn read_snapshot(
         vision: tile_flags.map(MapVision::read),
         roster: read_roster(units),
         morphs: read_morphs(units),
+        queued: read_queued(units),
+        nydus_exits: read_nydus_exits(units),
     }
 }
 
@@ -356,9 +374,61 @@ fn read_morphs(units: &UnitArray) -> Vec<Morph> {
         .filter_map(|unit| {
             Some(Morph {
                 player: unit.player(),
+                unique_id: units.to_unique_id(unit),
                 from: unit.id(),
                 into: unit.first_queued_unit()?,
             })
+        })
+        .collect()
+}
+
+/// How many entries a unit's build queue holds.
+const BUILD_QUEUE_LEN: u8 = 5;
+
+/// Every unit paid for in a queue that is not a unit yet, out of the same living units
+/// [`read_roster`] reads. Only finished buildings, Carriers and Reavers train from a queue: a
+/// worker's queue holds the building it is on its way to place, which is paid for once placed.
+fn read_queued(units: &UnitArray) -> Vec<Queued> {
+    let mut queued = Vec::new();
+    let trainers = (0..units.len() as u32)
+        .filter_map(|index| units.get_by_index(index))
+        .filter(|unit| unit.sprite().is_some() && unit.order() != order::DIE)
+        .filter(|unit| (unit.player() as usize) < MAX_PLAYERS && !unit.is_hallucination())
+        .filter(|unit| {
+            unit.is_completed()
+                && (unit.id().is_building()
+                    || matches!(unit.id(), bw_dat::unit::CARRIER | bw_dat::unit::REAVER))
+        });
+    for unit in trainers {
+        // The front of the queue is a unit from the moment it starts, unfinished, and in the
+        // roster with the rest; until then it is only paid for.
+        let first = match unit.currently_building() {
+            Some(_) => 1,
+            None => 0,
+        };
+        for slot in first..BUILD_QUEUE_LEN {
+            if let Some(unit_id) = unit.nth_queued_unit(slot) {
+                queued.push(Queued {
+                    player: unit.player(),
+                    trainer: units.to_unique_id(unit),
+                    unit_id,
+                });
+            }
+        }
+    }
+    queued
+}
+
+/// The second end of every linked pair of Nydus Canals, by unique id: of the two, the one with the
+/// higher id. Which end of a pair goes free makes no difference to what the pair is worth.
+fn read_nydus_exits(units: &UnitArray) -> Vec<u32> {
+    (0..units.len() as u32)
+        .filter_map(|index| units.get_by_index(index))
+        .filter(|unit| unit.sprite().is_some() && unit.order() != order::DIE)
+        .filter_map(|unit| {
+            let other = unit.nydus_linked()?;
+            let (own, linked) = (units.to_unique_id(unit), units.to_unique_id(other));
+            (linked > own).then_some(linked)
         })
         .collect()
 }

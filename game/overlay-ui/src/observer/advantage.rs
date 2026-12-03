@@ -1,8 +1,9 @@
 //! Who is ahead in a one-on-one game, read as each player's chance of winning it.
 //!
 //! A player's standing is one number, their score: what everything they own and are making cost,
-//! with gas at half the worth of minerals, plus half their unspent bank and a fifth of a mineral for
-//! every tile of the map they can see. Money banked is worth less than money spent, because it has
+//! less what they started the game with, with gas at half the worth of minerals, plus half their
+//! unspent bank and a fifth of a mineral for every tile of the map they can see. That is what they
+//! have mined less what they have lost, with banked money counted at half. Money banked is worth less than money spent, because it has
 //! not yet become anything that mines or fights; sight is worth something of its own, because a
 //! player who sees the map can act on it before the other side knows there is anything to act on.
 //!
@@ -36,14 +37,19 @@ const SLOPE: f32 = 1.94;
 /// that would look like a finding.
 pub const READ_FROM_SECS: u32 = 240;
 
-/// What a player of each race starts the game owning, valued the way the score values it: four
+/// What a player of each race starts the game with, valued the way the score values it: four
 /// workers and a town hall, and for a zerg an overlord too, whose hatchery is valued with the drone
-/// every other zerg building is made of. None of it was paid for, so none of it is part of the
-/// score.
+/// every other zerg building is made of; and the 50 minerals every player starts with. A score
+/// counts what was mined less what was lost, and none of this was mined.
+///
+/// What a player has mined, less what they have lost, is everything they own and have banked less
+/// what they started with: every mineral and gas they ever had is one of the three. So a score is
+/// read off what is on the board, which is all a running game shows of it.
 fn starting_worth(race: RaceView) -> Option<f32> {
+    const STARTING_MINERALS: f32 = 50.0;
     match race {
-        RaceView::Zerg => Some(4.0 * 50.0 + 350.0 + 100.0),
-        RaceView::Terran | RaceView::Protoss => Some(4.0 * 50.0 + 400.0),
+        RaceView::Zerg => Some(4.0 * 50.0 + 350.0 + 100.0 + STARTING_MINERALS),
+        RaceView::Terran | RaceView::Protoss => Some(4.0 * 50.0 + 400.0 + STARTING_MINERALS),
         RaceView::Random => None,
     }
 }
@@ -51,10 +57,10 @@ fn starting_worth(race: RaceView) -> Option<f32> {
 /// A player's score.
 ///
 /// `owned` is what everything they own cost, all told: every unit and building standing or being
-/// made, an egg as what hatches from it, a building partway through a morph as what it becomes, and
-/// every upgrade and technology researched or underway. `bank` is what they have not spent. Both are
-/// in minerals, with gas counted at half. `None` for a race not yet known, whose starting units
-/// are not either.
+/// made, an egg as what hatches from it, a building partway through a morph as what it becomes,
+/// every unit paid for in a queue, and every upgrade and technology researched or underway. `bank`
+/// is what they have not spent. Both are in minerals, with gas counted at half. `None` for a race
+/// not yet known, whose starting units are not either.
 pub fn score(race: RaceView, owned: f32, bank: f32, tiles_seen: u32) -> Option<f32> {
     Some(owned - starting_worth(race)? + BANK_WORTH * bank + TILE_SEEN_WORTH * tiles_seen as f32)
 }
@@ -107,10 +113,11 @@ mod tests {
 
     #[test]
     fn a_score_counts_what_was_paid_for_half_the_bank_and_the_sight() {
-        // A terran who has built nothing past their start, sitting on 50 and seeing 400 tiles.
-        assert_eq!(score(RaceView::Terran, 600.0, 50.0, 400), Some(105.0));
+        // A terran who has mined nothing and built nothing, on the 50 they began with and seeing 400
+        // tiles: half of a bank they were given counts against them, and their sight for them.
+        assert_eq!(score(RaceView::Terran, 600.0, 50.0, 400), Some(55.0));
         // A zerg's start is worth more, an overlord and a drone's worth of hatchery more.
-        assert_eq!(score(RaceView::Zerg, 650.0, 0.0, 0), Some(0.0));
+        assert_eq!(score(RaceView::Zerg, 650.0, 50.0, 0), Some(-25.0));
         assert_eq!(score(RaceView::Random, 650.0, 0.0, 0), None);
     }
 
