@@ -926,9 +926,14 @@ fn owned_by_player(
         }
     };
     for unit in &snapshot.roster {
-        if !taken.contains(&unit.unique_id) && !free.contains(&unit.unique_id) {
-            add(unit.player, owned_cost(catalog, unit.unit_id));
+        if taken.contains(&unit.unique_id) || free.contains(&unit.unique_id) {
+            continue;
         }
+        let cost = owned_cost(catalog, unit.unit_id);
+        // The first of a pair stepping out of its egg is the only one of the two for the frames
+        // until it is out, when the game makes the second: until then it is the whole pair.
+        let hatching = !unit.completed && catalog.hatches_in_pairs(unit.unit_id);
+        add(unit.player, if hatching { cost.times(2) } else { cost });
     }
     for morph in &snapshot.morphs {
         if !taken.contains(&morph.unique_id) {
@@ -1707,6 +1712,25 @@ mod tests {
         assert_eq!(owned(&stats, 0), (150 + 3 * 50, 0));
         // A canal and its drone, once for the pair.
         assert_eq!(owned(&stats, 1), (150 + 50, 0));
+    }
+
+    #[test]
+    fn a_zergling_stepping_out_of_its_egg_is_the_whole_pair_until_the_second_is_made() {
+        let units = FakeUnits::standard();
+        let mut stats = GameStats::new();
+        let mut game = snapshot(SECOND);
+        let mut hatching = standing(1, 0, unit::ZERGLING);
+        hatching.completed = false;
+        game.roster = vec![hatching];
+        stats.apply(game, Resimulation::Identical, &units);
+        assert_eq!(owned(&stats, 0), (50, 0));
+        let mut game = snapshot(2 * SECOND);
+        game.roster = vec![
+            standing(1, 0, unit::ZERGLING),
+            standing(2, 0, unit::ZERGLING),
+        ];
+        stats.apply(game, Resimulation::Identical, &units);
+        assert_eq!(owned(&stats, 0), (50, 0));
     }
 
     #[test]
