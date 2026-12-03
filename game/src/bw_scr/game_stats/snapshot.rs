@@ -47,6 +47,19 @@ pub struct GameSnapshot {
     pub vision: Option<MapVision>,
     /// Every unit alive, sorted by unique id.
     pub roster: Vec<RosterUnit>,
+    /// Every unit partway through turning into another, and what it is becoming.
+    pub morphs: Vec<Morph>,
+}
+
+/// A unit partway through turning into another: an egg about to hatch, a lurker egg or a cocoon, or
+/// a zerg building morphing into the next one up. The game goes on counting it as what it was until
+/// it is done, though what it is becoming was paid for as it started.
+#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+pub struct Morph {
+    pub player: u8,
+    /// What the game counts it as until it is done.
+    pub from: UnitId,
+    pub into: UnitId,
 }
 
 /// A real unit alive in the game, wherever it is: out on the map, inside a transport or a bunker,
@@ -70,6 +83,9 @@ pub struct PlayerSnapshot {
     /// Everything this player has ever gathered, which only climbs.
     pub gathered_minerals: u32,
     pub gathered_gas: u32,
+    /// What they have on hand and not yet spent.
+    pub bank_minerals: u32,
+    pub bank_gas: u32,
     /// Supply in the units the game shows, not the halved ones it counts in.
     pub supply_used: u32,
     pub units_killed: u32,
@@ -257,6 +273,8 @@ pub unsafe fn read_snapshot(
         let id = player as u8;
         snapshot.gathered_minerals = bw::gathered_minerals(game, id);
         snapshot.gathered_gas = bw::gathered_gas(game, id);
+        snapshot.bank_minerals = game.minerals(id);
+        snapshot.bank_gas = game.gas(id);
         snapshot.supply_used = supply_used(game, id);
         snapshot.units_killed = game.score(SCORE_UNITS_KILLED, id);
         snapshot.units_lost = game.score(SCORE_UNITS_LOST, id);
@@ -287,6 +305,7 @@ pub unsafe fn read_snapshot(
         research_sites,
         vision: tile_flags.map(MapVision::read),
         roster: read_roster(units),
+        morphs: read_morphs(units),
     }
 }
 
@@ -319,6 +338,29 @@ fn read_roster(units: &UnitArray) -> Vec<RosterUnit> {
         .collect::<Vec<_>>();
     roster.sort_unstable_by_key(|unit| unit.unique_id);
     roster
+}
+
+/// Every unit partway through turning into another, with what it is becoming, out of the same
+/// living units [`read_roster`] reads, hallucinations left out the same way.
+fn read_morphs(units: &UnitArray) -> Vec<Morph> {
+    (0..units.len() as u32)
+        .filter_map(|index| units.get_by_index(index))
+        .filter(|unit| unit.sprite().is_some() && unit.order() != order::DIE)
+        .filter(|unit| (unit.player() as usize) < MAX_PLAYERS && !unit.is_hallucination())
+        .filter(|unit| {
+            matches!(
+                unit.id(),
+                bw_dat::unit::EGG | bw_dat::unit::LURKER_EGG | bw_dat::unit::COCOON
+            ) || unit.is_morphing_building()
+        })
+        .filter_map(|unit| {
+            Some(Morph {
+                player: unit.player(),
+                from: unit.id(),
+                into: unit.first_queued_unit()?,
+            })
+        })
+        .collect()
 }
 
 /// Every player's upgrade levels and researched technologies, and which of each are underway.

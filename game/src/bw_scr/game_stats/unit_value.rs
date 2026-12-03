@@ -1,6 +1,7 @@
-//! What a unit is worth: the units.dat facts the stats read, and what a player spent to have one.
+//! What a unit is worth: the units.dat facts the stats read, and what a player spent to have one,
+//! or to have researched what they have.
 
-use bw_dat::{UnitId, unit};
+use bw_dat::{TechId, UnitId, UpgradeId, unit};
 
 /// The units.dat facts the stats are worked out from, behind a trait so they can be worked out from
 /// a table made up for a test rather than from the game's own.
@@ -55,6 +56,31 @@ impl UnitCatalog for DatUnits {
     }
 }
 
+/// What research costs, behind a trait for the same reason as [`UnitCatalog`].
+pub trait ResearchCatalog {
+    /// What researching `level` (counted from 1) of an upgrade costs: the upgrade's price, and its
+    /// factor once for every level past the first.
+    fn upgrade_cost(&self, id: UpgradeId, level: u8) -> HalfCost;
+    /// What researching a technology costs.
+    fn tech_cost(&self, id: TechId) -> HalfCost;
+}
+
+impl ResearchCatalog for DatUnits {
+    fn upgrade_cost(&self, id: UpgradeId, level: u8) -> HalfCost {
+        let past_first = u32::from(level.saturating_sub(1));
+        HalfCost::whole_of(
+            id.mineral_cost()
+                .saturating_add(id.mineral_factor().saturating_mul(past_first)),
+            id.gas_cost()
+                .saturating_add(id.gas_factor().saturating_mul(past_first)),
+        )
+    }
+
+    fn tech_cost(&self, id: TechId) -> HalfCost {
+        HalfCost::whole_of(id.mineral_cost(), id.gas_cost())
+    }
+}
+
 /// Minerals and gas, counted in halves so that one of a pair is exact.
 #[derive(Copy, Clone, Default, PartialEq, Eq, Debug)]
 pub struct HalfCost {
@@ -63,6 +89,14 @@ pub struct HalfCost {
 }
 
 impl HalfCost {
+    /// Whole minerals and gas, counted in halves.
+    pub fn whole_of(minerals: u32, gas: u32) -> HalfCost {
+        HalfCost {
+            minerals: minerals.saturating_mul(2),
+            gas: gas.saturating_mul(2),
+        }
+    }
+
     pub fn add(self, other: HalfCost) -> HalfCost {
         HalfCost {
             minerals: self.minerals.saturating_add(other.minerals),
@@ -130,6 +164,76 @@ pub fn invested_cost(catalog: &impl UnitCatalog, id: UnitId) -> HalfCost {
         .fold(own, |total, &(source, count)| {
             total.add(invested_cost(catalog, source).times(count))
         })
+}
+
+/// What a player paid for one unit of `id` they own, all told, for the score their chance of
+/// winning is read from: what [`invested_cost`] says an army unit cost, and every other unit and
+/// building at its price, which for a zerg building includes the drone it was made of and the
+/// building it morphed from. The game's placeholders, which units.dat prices at a mineral and a gas
+/// or less (larvae, eggs, spider mines, broodlings, the turret half of a unit), are worth nothing:
+/// nobody paid for one, and an egg is worth what hatches from it (see [`morph_cost`]).
+pub fn owned_cost(catalog: &impl UnitCatalog, id: UnitId) -> HalfCost {
+    let price = HalfCost::whole_of(catalog.mineral_cost(id), catalog.gas_cost(id));
+    if let Some(from) = building_morphed_from(id) {
+        return price.add(owned_cost(catalog, from));
+    }
+    if made_from_drone(id) {
+        return price.add(owned_cost(catalog, unit::DRONE));
+    }
+    let made_of_others =
+        matches!(id, unit::LURKER_EGG | unit::COCOON) || !consumed_units(id).is_empty();
+    if !made_of_others && catalog.mineral_cost(id) <= 1 && catalog.gas_cost(id) <= 1 {
+        return HalfCost::default();
+    }
+    invested_cost(catalog, id)
+}
+
+/// What a unit partway through turning from `from` into `into` adds to what its owner owns, which
+/// the game still counts as `from`: an egg everything that hatches from it, and anything else what
+/// the step to `into` cost, since [`owned_cost`] already counts `from` itself.
+pub fn morph_cost(catalog: &impl UnitCatalog, from: UnitId, into: UnitId) -> HalfCost {
+    let becoming = owned_cost(catalog, into);
+    if from == unit::EGG {
+        // An egg of a kind that hatches in pairs holds the pair.
+        return match catalog.hatches_in_pairs(into) {
+            true => becoming.times(2),
+            false => becoming,
+        };
+    }
+    let was = owned_cost(catalog, from);
+    HalfCost {
+        minerals: becoming.minerals.saturating_sub(was.minerals),
+        gas: becoming.gas.saturating_sub(was.gas),
+    }
+}
+
+/// The building a zerg building morphed from, which units.dat prices the morph as the step from.
+fn building_morphed_from(id: UnitId) -> Option<UnitId> {
+    match id {
+        unit::LAIR => Some(unit::HATCHERY),
+        unit::HIVE => Some(unit::LAIR),
+        unit::GREATER_SPIRE => Some(unit::SPIRE),
+        unit::SUNKEN_COLONY | unit::SPORE_COLONY => Some(unit::CREEP_COLONY),
+        _ => None,
+    }
+}
+
+/// Whether a building is one a drone turns itself into, which units.dat prices without the drone.
+fn made_from_drone(id: UnitId) -> bool {
+    matches!(
+        id,
+        unit::HATCHERY
+            | unit::NYDUS_CANAL
+            | unit::HYDRALISK_DEN
+            | unit::DEFILER_MOUND
+            | unit::QUEENS_NEST
+            | unit::EVOLUTION_CHAMBER
+            | unit::ULTRALISK_CAVERN
+            | unit::SPIRE
+            | unit::SPAWNING_POOL
+            | unit::CREEP_COLONY
+            | unit::EXTRACTOR
+    )
 }
 
 /// Whether units of a kind are counted from the moment they exist rather than once the game
@@ -208,7 +312,25 @@ pub mod tests {
                 (unit::BARRACKS, (building, 150, 0)),
                 (unit::SPIRE, (building, 200, 150)),
                 (unit::GREATER_SPIRE, (building, 100, 150)),
+                (unit::SPAWNING_POOL, (building, 200, 0)),
+                (unit::CREEP_COLONY, (building, 75, 0)),
+                (unit::SUNKEN_COLONY, (building, 50, 0)),
+                (unit::EGG, (0, 1, 1)),
+                (unit::LARVA, (0, 1, 1)),
             ]))
+        }
+    }
+
+    /// A made-up price list for research: every upgrade 100 of each resource and 50 more a level
+    /// past the first, and every technology 100 of each.
+    impl ResearchCatalog for FakeUnits {
+        fn upgrade_cost(&self, _id: UpgradeId, level: u8) -> HalfCost {
+            let price = 100 + 50 * u32::from(level.saturating_sub(1));
+            HalfCost::whole_of(price, price)
+        }
+
+        fn tech_cost(&self, _id: TechId) -> HalfCost {
+            HalfCost::whole_of(100, 100)
         }
     }
 
@@ -271,5 +393,42 @@ pub mod tests {
         assert!(counts_as_army(&units, unit::LURKER_EGG));
         assert!(counts_as_army(&units, unit::COCOON));
         assert!(!counts_as_army(&units, unit::EGG));
+    }
+
+    fn owned(id: UnitId) -> (u32, u32) {
+        owned_cost(&FakeUnits::standard(), id).whole()
+    }
+
+    #[test]
+    fn a_zerg_building_owns_the_drone_and_the_building_it_came_from() {
+        assert_eq!(owned(unit::SPAWNING_POOL), (250, 0));
+        assert_eq!(owned(unit::HATCHERY), (350, 0));
+        assert_eq!(owned(unit::LAIR), (500, 100));
+        assert_eq!(owned(unit::HIVE), (700, 250));
+        assert_eq!(owned(unit::SUNKEN_COLONY), (175, 0));
+        assert_eq!(owned(unit::GREATER_SPIRE), (350, 300));
+    }
+
+    #[test]
+    fn everything_else_owned_is_worth_its_price_and_placeholders_nothing() {
+        assert_eq!(owned(unit::BARRACKS), (150, 0));
+        assert_eq!(owned(unit::COMMAND_CENTER), (400, 0));
+        assert_eq!(owned(unit::SCV), (50, 0));
+        assert_eq!(owned(unit::ARCHON), (100, 300));
+        assert_eq!(owned(unit::LURKER_EGG), owned(unit::HYDRALISK));
+        assert_eq!(owned(unit::EGG), (0, 0));
+        assert_eq!(owned(unit::LARVA), (0, 0));
+    }
+
+    #[test]
+    fn a_morph_underway_adds_what_it_is_becoming() {
+        let units = FakeUnits::standard();
+        let adds = |from, into| morph_cost(&units, from, into).whole();
+        assert_eq!(adds(unit::EGG, unit::ZERGLING), (50, 0));
+        assert_eq!(adds(unit::EGG, unit::MUTALISK), (100, 100));
+        assert_eq!(adds(unit::LURKER_EGG, unit::LURKER), (50, 100));
+        assert_eq!(adds(unit::COCOON, unit::GUARDIAN), (50, 100));
+        assert_eq!(adds(unit::HATCHERY, unit::LAIR), (150, 100));
+        assert_eq!(adds(unit::CREEP_COLONY, unit::SUNKEN_COLONY), (50, 0));
     }
 }

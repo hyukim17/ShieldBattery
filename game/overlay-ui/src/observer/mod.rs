@@ -9,6 +9,7 @@
 //! glancing at production is reading it against the supply and the bank on the matchup bar. The
 //! shell decides which of them are on screen and what a click on one asks of the game.
 
+pub mod advantage;
 pub(crate) mod control_groups;
 pub(crate) mod dock;
 pub(crate) mod economy;
@@ -34,7 +35,8 @@ pub use control_groups::{
 pub use dock::{DockContext, DockOutcome, DockPlacement, DockStand, render_obs_dock};
 pub use economy::{EconomyPlayerView, EconomyView, render_economy_view};
 pub use graphs::{
-    GraphGrouping, GraphLineView, GraphSeries, GraphsOutcome, GraphsView, render_graphs_view,
+    GraphGap, GraphGrouping, GraphLineView, GraphSeries, GraphsOutcome, GraphsView,
+    render_graphs_view,
 };
 pub use layout::{Span, StackAnchor, StackSlot, minimap_reserve};
 pub use map_control::{MapControlSideView, MapControlView, render_map_control_view};

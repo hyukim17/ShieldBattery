@@ -44,6 +44,35 @@ const PROGRESS_HEIGHT: f32 = 6.0;
 /// Height of a two-sided share bar, which has to carry a label-sized gap between its halves.
 const SHARE_HEIGHT: f32 = 10.0;
 
+/// What a plot's value axis runs over.
+#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+pub enum ValueAxis {
+    /// From zero to a round number at or above the highest value plotted.
+    Counts,
+    /// From 0% to 100%, for values that are chances. Fixed rather than fitted to the values: the
+    /// axis's middle line is then 50%, which is the one reading a chance is told apart by, and a
+    /// scale that moved with the peak would move it.
+    Percent,
+}
+
+impl ValueAxis {
+    /// The value at the top of the axis, for a plot whose highest value is `peak`.
+    fn top(self, peak: f32) -> f32 {
+        match self {
+            ValueAxis::Counts => nice_ceiling(peak),
+            ValueAxis::Percent => 100.0,
+        }
+    }
+
+    /// How a value on this axis is written, on the axis and in the hover card.
+    fn label(self, value: f32) -> String {
+        match self {
+            ValueAxis::Counts => short_number(value),
+            ValueAxis::Percent => format!("{value:.0}%"),
+        }
+    }
+}
+
 /// One line on a plot.
 pub struct Series<'a> {
     pub label: &'a str,
@@ -63,8 +92,14 @@ pub struct Series<'a> {
 /// crosshair through the sample nearest the pointer, marks every series where it crosses, and hangs
 /// a card off the pointer listing what each of them is worth there. A host that forwards no pointer
 /// gets none of that and the same plot as ever.
-pub fn line_plot(ui: &mut Ui, series: &[Series<'_>], size: Vec2, span_secs: u32) -> Response {
-    draw_line_plot(ui, series, size, span_secs, None).response
+pub fn line_plot(
+    ui: &mut Ui,
+    series: &[Series<'_>],
+    size: Vec2,
+    span_secs: u32,
+    axis: ValueAxis,
+) -> Response {
+    draw_line_plot(ui, series, size, span_secs, axis, None).response
 }
 
 /// What a clickable plot reported back.
@@ -84,9 +119,10 @@ pub fn line_plot_clickable(
     series: &[Series<'_>],
     size: Vec2,
     span_secs: u32,
+    axis: ValueAxis,
     click_hint: &str,
 ) -> PlotResponse {
-    draw_line_plot(ui, series, size, span_secs, Some(click_hint))
+    draw_line_plot(ui, series, size, span_secs, axis, Some(click_hint))
 }
 
 fn draw_line_plot(
@@ -94,6 +130,7 @@ fn draw_line_plot(
     series: &[Series<'_>],
     size: Vec2,
     span_secs: u32,
+    axis: ValueAxis,
     click_hint: Option<&str>,
 ) -> PlotResponse {
     let sense = match click_hint {
@@ -138,7 +175,7 @@ fn draw_line_plot(
         .iter()
         .flat_map(|line| line.values.iter().copied())
         .fold(0.0f32, f32::max);
-    let top_value = nice_ceiling(peak);
+    let top_value = axis.top(peak);
     let label_spec = text::numeral(11.0).with_color(theme::TEXT_DIM);
     for (fraction, value) in [(0.0f32, top_value), (0.5, top_value * 0.5), (1.0, 0.0)] {
         let y = plot.top() + plot.height() * fraction;
@@ -148,7 +185,7 @@ fn draw_line_plot(
                 Stroke::new(theme::HAIRLINE, theme::TIER0_DIVIDER),
             ));
         }
-        let galley = label_spec.galley(ui, &short_number(value));
+        let galley = label_spec.galley(ui, &axis.label(value));
         ui.painter().galley(
             pos2(
                 plot.left() - theme::SPACE_SM - galley.size().x,
@@ -237,6 +274,7 @@ fn draw_line_plot(
             hover,
             series,
             span_secs,
+            axis,
             click_hint,
         );
     }
@@ -336,6 +374,7 @@ fn hover_card(
     hover: &Hover,
     series: &[Series<'_>],
     span_secs: u32,
+    axis: ValueAxis,
     click_hint: Option<&str>,
 ) {
     let mut rows: Vec<(&Series<'_>, f32, bool)> = hover
@@ -374,7 +413,7 @@ fn hover_card(
                         .galley(ui, line.label),
                     text::numeral(12.0)
                         .with_color(color)
-                        .galley(ui, &short_number(*value)),
+                        .galley(ui, &axis.label(*value)),
                 )
             })
             .collect();
@@ -655,6 +694,20 @@ mod tests {
         assert_eq!(nice_ceiling(587.0), 750.0);
         assert_eq!(nice_ceiling(1200.0), 1500.0);
         assert_eq!(nice_ceiling(0.0), 1.0);
+    }
+
+    #[test]
+    fn a_percent_axis_runs_to_a_hundred_whatever_the_peak() {
+        assert_eq!(ValueAxis::Percent.top(73.0), 100.0);
+        assert_eq!(ValueAxis::Percent.top(0.0), 100.0);
+        assert_eq!(ValueAxis::Counts.top(73.0), 75.0);
+    }
+
+    #[test]
+    fn values_are_written_the_way_their_axis_counts_them() {
+        assert_eq!(ValueAxis::Percent.label(50.0), "50%");
+        assert_eq!(ValueAxis::Percent.label(63.6), "64%");
+        assert_eq!(ValueAxis::Counts.label(1200.0), "1.2k");
     }
 
     #[test]

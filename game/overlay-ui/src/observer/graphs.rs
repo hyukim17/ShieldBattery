@@ -8,10 +8,11 @@
 //! The plot itself is the kit's, so the axes, the legend and the fill under each line look the same
 //! here as anywhere else the overlay draws a series.
 
-use egui::{Align, Color32, Context, Layout, Rect, Ui, vec2};
+use egui::{Align, Align2, Color32, Context, Layout, Rect, Sense, Ui, vec2};
 use serde::{Deserialize, Serialize};
 
-use crate::kit::widgets::{self, Series};
+use crate::kit::text::{self, BodyWeight};
+use crate::kit::widgets::{self, Series, ValueAxis};
 use crate::kit::{theme, tiers};
 use crate::observer::{Wing, wing_panel};
 use crate::shell::Panel;
@@ -52,9 +53,13 @@ pub(crate) fn fits(top: f32, floor: f32) -> bool {
 /// Which measurement of the game the panel is plotting.
 ///
 /// The order is the order the panel's key walks them in, and it runs from what a watcher checks
-/// most often to what they go looking for: who has the bigger army, then where that came from.
+/// most often to what they go looking for: who is winning, who has the bigger army, then where
+/// that came from.
 #[derive(Copy, Clone, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
 pub enum GraphSeries {
+    /// Each player's chance of winning, read off everything they own, their bank and their sight
+    /// of the map (see [`crate::observer::advantage`]). A one-on-one game's alone.
+    WinChance,
     /// What each player's standing army cost to build, in minerals and gas together.
     #[default]
     ArmyValue,
@@ -69,7 +74,8 @@ pub enum GraphSeries {
 }
 
 impl GraphSeries {
-    pub const ALL: [GraphSeries; 5] = [
+    pub const ALL: [GraphSeries; 6] = [
+        GraphSeries::WinChance,
         GraphSeries::ArmyValue,
         GraphSeries::Income,
         GraphSeries::Supply,
@@ -95,9 +101,18 @@ impl GraphSeries {
         GraphSeries::ALL[(index + by) % GraphSeries::ALL.len()]
     }
 
+    /// What its values are counted in, which is what the plot's value axis runs over.
+    fn axis(self) -> ValueAxis {
+        match self {
+            GraphSeries::WinChance => ValueAxis::Percent,
+            _ => ValueAxis::Counts,
+        }
+    }
+
     /// What this series is called, which is what its tab is labeled with.
     pub fn title(self) -> String {
         match self {
+            GraphSeries::WinChance => tr!("observer.seriesWinChance", "Win chance"),
             GraphSeries::ArmyValue => tr!("observer.seriesArmyValue", "Army value"),
             GraphSeries::Income => tr!("observer.seriesIncome", "Income"),
             GraphSeries::Supply => tr!("observer.seriesSupply", "Supply"),
@@ -109,11 +124,32 @@ impl GraphSeries {
     /// A short name for this series in a knob panel or a log line.
     pub fn label(self) -> &'static str {
         match self {
+            GraphSeries::WinChance => "win chance",
             GraphSeries::ArmyValue => "army value",
             GraphSeries::Income => "income",
             GraphSeries::Supply => "supply",
             GraphSeries::Workers => "workers",
             GraphSeries::Kills => "kills",
+        }
+    }
+}
+
+/// Why a series has nothing to plot in the game being watched, which the panel says in place of its
+/// plot.
+#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+pub enum GraphGap {
+    /// A chance of winning is only read in a game of one player against one other.
+    NotOneOnOne,
+}
+
+impl GraphGap {
+    /// What the panel says about it.
+    fn text(self) -> String {
+        match self {
+            GraphGap::NotOneOnOne => tr!(
+                "observer.winChanceOneOnOne",
+                "Win chance is only read in one-on-one games"
+            ),
         }
     }
 }
@@ -152,12 +188,21 @@ pub struct GraphsView {
     /// What the lines are of, for a game that has both forms, or `None` for one that does not. The
     /// panel offers the other form beside its series tabs while this is set.
     pub grouping: Option<GraphGrouping>,
+    /// Why this game has nothing to plot for the series, where it has a reason. The panel stays up
+    /// to say so, where a panel that went away would leave the watcher no tab to click their way
+    /// back with.
+    pub gap: Option<GraphGap>,
 }
 
 impl GraphsView {
     /// Whether there is anything at all to plot.
     pub fn is_empty(&self) -> bool {
         self.lines.iter().all(|line| line.values.len() < 2)
+    }
+
+    /// Whether the panel has anything to show, a plot or the reason there is none.
+    fn has_content(&self) -> bool {
+        !self.is_empty() || self.gap.is_some()
     }
 }
 
@@ -200,7 +245,7 @@ pub fn render_graphs_view(
         Wing::Right,
         top,
         PANEL_WIDTH,
-        shown && !view.is_empty() && plot.is_some(),
+        shown && view.has_content() && plot.is_some(),
         |ui| draw_panel(ui, view, plot.unwrap_or(MIN_PLOT_HEIGHT), seekable),
     )?;
     let ((series, per_player), seek_secs) = wing.inner;
@@ -231,6 +276,11 @@ fn draw_panel(
         )
         .inner;
     ui.add_space(theme::SPACE_SM);
+    let size = vec2(CONTENT_WIDTH, plot);
+    if let Some(gap) = view.gap {
+        draw_note(ui, &gap.text(), size);
+        return (picked, None);
+    }
     let series: Vec<Series<'_>> = view
         .lines
         .iter()
@@ -243,15 +293,26 @@ fn draw_panel(
             filled: false,
         })
         .collect();
-    let size = vec2(CONTENT_WIDTH, plot);
+    let axis = view.series.axis();
     let seek_secs = if seekable {
         let hint = tr!("observer.graphSeekHint", "Click to jump here");
-        widgets::line_plot_clickable(ui, &series, size, view.span_secs, &hint).clicked_secs
+        widgets::line_plot_clickable(ui, &series, size, view.span_secs, axis, &hint).clicked_secs
     } else {
-        widgets::line_plot(ui, &series, size, view.span_secs);
+        widgets::line_plot(ui, &series, size, view.span_secs, axis);
         None
     };
     (picked, seek_secs)
+}
+
+/// Says `note` in the room the plot would have taken, so the panel keeps its height and its tabs
+/// stay where the watcher's pointer left them.
+fn draw_note(ui: &mut Ui, note: &str, size: egui::Vec2) {
+    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+    let galley = text::body(13.0, BodyWeight::Regular)
+        .with_color(theme::TEXT_DIM)
+        .galley(ui, note);
+    let at = Align2::CENTER_CENTER.align_size_within_rect(galley.size(), rect);
+    ui.painter().galley(at.min, galley, theme::TEXT_DIM);
 }
 
 /// Draws the row under the header: the measurements on the left, and what the lines stand for at
@@ -333,6 +394,7 @@ mod tests {
                 values: vec![0.0, 1.0, 2.0],
             }],
             grouping: Some(GraphGrouping::Teams),
+            gap: None,
         };
         for floor in [1000.0, 100.0 + CHROME_HEIGHT + MIN_PLOT_HEIGHT + 20.0] {
             let rect = crate::observer::test_support::settled_rect(|ctx| {
@@ -344,6 +406,41 @@ mod tests {
                 rect.height(),
                 CHROME_HEIGHT + plot_height(100.0, floor).unwrap()
             );
+        }
+    }
+
+    #[test]
+    fn a_gap_keeps_the_panel_up_with_nothing_to_plot() {
+        let view = GraphsView {
+            series: GraphSeries::WinChance,
+            span_secs: 600,
+            lines: Vec::new(),
+            grouping: None,
+            gap: Some(GraphGap::NotOneOnOne),
+        };
+        let rect = crate::observer::test_support::settled_rect(|ctx| {
+            render_graphs_view(&view, ctx, true, 100.0, 1000.0, false).map(|outcome| outcome.rect)
+        })
+        .expect("the panel is drawn");
+        assert_eq!(rect.height(), CHROME_HEIGHT + PLOT_HEIGHT);
+        let bare = GraphsView { gap: None, ..view };
+        assert!(
+            crate::observer::test_support::settled_rect(|ctx| {
+                render_graphs_view(&bare, ctx, true, 100.0, 1000.0, false)
+                    .map(|outcome| outcome.rect)
+            })
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn a_chance_is_plotted_in_percent_and_everything_else_in_counts() {
+        for series in GraphSeries::ALL {
+            let expected = match series {
+                GraphSeries::WinChance => ValueAxis::Percent,
+                _ => ValueAxis::Counts,
+            };
+            assert_eq!(series.axis(), expected, "{series:?}");
         }
     }
 

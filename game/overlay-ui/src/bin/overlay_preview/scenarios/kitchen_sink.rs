@@ -8,7 +8,7 @@ use egui::{Area, Color32, Context, Id, Order, Sense, Ui, pos2, vec2};
 use overlay_ui::colors;
 use overlay_ui::kit::text::{self, BodyWeight};
 use overlay_ui::kit::widgets::{
-    ButtonVariant, HoldState, Series, button, hold_to_confirm, line_plot, panel_header,
+    ButtonVariant, HoldState, Series, ValueAxis, button, hold_to_confirm, line_plot, panel_header,
     progress_bar, pulsing_dots, segmented, set_disabled, share_bar, slider, sparkline, stat_row,
     stepper, switch, tab_strip, tag,
 };
@@ -346,6 +346,7 @@ fn plot_panel(ui: &mut Ui) {
         ],
         vec2(ui.available_width(), 170.0),
         1080,
+        ValueAxis::Counts,
     );
 
     ui.add_space(theme::SPACE_MD);

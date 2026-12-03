@@ -12,12 +12,12 @@ use overlay_ui::kit::theme;
 use overlay_ui::kit::widgets::{ResourceGlyph, ResourceRace};
 use overlay_ui::observer::{
     CarriedUnitView, ControlGroupView, ControlGroupsPlayerView, ControlGroupsView, CountTuning,
-    EconomyPlayerView, EconomyView, GraphGrouping, GraphLineView, GraphSeries, GraphsView,
-    MapControlSideView, MapControlView, MatchupPlayerView, MatchupView, MilitaryPlayerView,
-    MilitaryView, ObserverView, OnScreenBaseView, OnScreenPlayerView, OnScreenUnitView,
-    OnScreenView, ProductionIcon, ProductionView, RaceView, ResourcesLeftView, SelectedUnitView,
-    SelectionView, StatusColor, TeamCardPlayerView, TeamCardTotalsView, TeamCardView,
-    TeamCardsView, TimelineEventView, TimelineView, UnitStatusView, WorkerJob,
+    EconomyPlayerView, EconomyView, GraphGap, GraphGrouping, GraphLineView, GraphSeries,
+    GraphsView, MapControlSideView, MapControlView, MatchupPlayerView, MatchupView,
+    MilitaryPlayerView, MilitaryView, ObserverView, OnScreenBaseView, OnScreenPlayerView,
+    OnScreenUnitView, OnScreenView, ProductionIcon, ProductionView, RaceView, ResourcesLeftView,
+    SelectedUnitView, SelectionView, StatusColor, TeamCardPlayerView, TeamCardTotalsView,
+    TeamCardView, TeamCardsView, TimelineEventView, TimelineView, UnitStatusView, WorkerJob,
 };
 use overlay_ui::playback_controls;
 use overlay_ui::shell::PanelPrefs;
@@ -680,6 +680,7 @@ impl ObserverViewCache {
                         span_secs: 0,
                         lines: Vec::new(),
                         grouping,
+                        gap: None,
                     },
                     timeline: TimelineView { events: Vec::new() },
                     production,
@@ -896,6 +897,9 @@ fn build_graphs_view(
     series: GraphSeries,
     grouping: Option<GraphGrouping>,
 ) -> GraphsView {
+    if series == GraphSeries::WinChance {
+        return build_win_chance_view(players, stats);
+    }
     let of_player = |player: &StatsPlayer| {
         stats
             .map(|stats| stats.series(player.player_id, series, GRAPH_POINTS))
@@ -933,6 +937,42 @@ fn build_graphs_view(
         span_secs: 0,
         lines,
         grouping,
+        gap: None,
+    }
+}
+
+/// Builds the graphs panel's view of each player's chance of winning, which only a game of one
+/// player against one other has: any other game gets the panel's reason why not.
+fn build_win_chance_view(players: &[StatsPlayer], stats: Option<&StatsAsOf<'_>>) -> GraphsView {
+    let pair = match players {
+        [first, second] if first.team != second.team => Some([first, second]),
+        _ => None,
+    };
+    let (lines, gap) = match pair {
+        Some(pair) => {
+            let sides = pair.map(|player| (player.player_id, player.race));
+            let chances = stats
+                .map(|stats| stats.win_chance_series(sides, GRAPH_POINTS))
+                .unwrap_or_default();
+            let lines = pair
+                .into_iter()
+                .zip(chances)
+                .map(|(player, values)| GraphLineView {
+                    label: player.name.clone(),
+                    color: player.color,
+                    values,
+                })
+                .collect();
+            (lines, None)
+        }
+        None => (Vec::new(), Some(GraphGap::NotOneOnOne)),
+    };
+    GraphsView {
+        series: GraphSeries::WinChance,
+        span_secs: 0,
+        lines,
+        grouping: None,
+        gap,
     }
 }
 

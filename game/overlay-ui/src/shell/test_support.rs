@@ -61,6 +61,7 @@ pub(super) fn empty_game() -> ObserverView {
             span_secs: 0,
             lines: Vec::new(),
             grouping: None,
+            gap: None,
         },
         timeline: TimelineView { events: Vec::new() },
         production: ProductionView {

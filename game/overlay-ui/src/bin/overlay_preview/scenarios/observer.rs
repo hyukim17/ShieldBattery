@@ -19,14 +19,15 @@
 use egui::{Color32, Rect, vec2};
 use overlay_ui::observer::{
     CarriedUnitView, ControlGroupView, ControlGroupsPlayerView, ControlGroupsView,
-    EconomyPlayerView, EconomyView, FightDegree, GraphGrouping, GraphLineView, GraphSeries,
-    GraphsView, MapControlSideView, MapControlView, MatchupForm, MatchupPlayerView, MatchupView,
-    MilitaryPlayerView, MilitaryView, ObserverView, OnScreenPlayerView, OnScreenUnitView,
-    OnScreenView, ProductionIcon, ProductionItemView, ProductionPlayerView, ProductionProgressView,
-    ProductionView, RaceView, ResourcesLeftView, SelectedUnitView, SelectionView, Significance,
-    StatusColor, SubjectProgress, TeamCardPlayerView, TeamCardTotalsView, TeamCardView,
-    TeamCardsView, TimelineEventKind, TimelineEventView, TimelineView, UnitResearchView,
-    UnitStatusView, UnitUpgradeView, UpgradeEffect, WeaponDamageView, team_name,
+    EconomyPlayerView, EconomyView, FightDegree, GraphGap, GraphGrouping, GraphLineView,
+    GraphSeries, GraphsView, MapControlSideView, MapControlView, MatchupForm, MatchupPlayerView,
+    MatchupView, MilitaryPlayerView, MilitaryView, ObserverView, OnScreenPlayerView,
+    OnScreenUnitView, OnScreenView, ProductionIcon, ProductionItemView, ProductionPlayerView,
+    ProductionProgressView, ProductionView, RaceView, ResourcesLeftView, SelectedUnitView,
+    SelectionView, Significance, StatusColor, SubjectProgress, TeamCardPlayerView,
+    TeamCardTotalsView, TeamCardView, TeamCardsView, TimelineEventKind, TimelineEventView,
+    TimelineView, UnitResearchView, UnitStatusView, UnitUpgradeView, UpgradeEffect,
+    WeaponDamageView, team_name,
 };
 use overlay_ui::shell::PanelPrefs;
 use serde::{Deserialize, Serialize};
@@ -715,6 +716,9 @@ fn on_screen(knobs: &Knobs, state: &State, t: f64) -> OnScreenView {
 /// A game with one player per side has only one answer, so the panel is told there is no grouping
 /// to name rather than titled with a distinction it does not have.
 fn graphs_view(knobs: &Knobs, request: GraphRequest, game_secs: u64) -> GraphsView {
+    if request.series == GraphSeries::WinChance {
+        return win_chance_view(knobs, game_secs);
+    }
     let has_teams = knobs.has_teams();
     let per_player = request.per_player || !has_teams;
     let lines = if per_player {
@@ -748,7 +752,67 @@ fn graphs_view(knobs: &Knobs, request: GraphRequest, game_secs: u64) -> GraphsVi
         } else {
             GraphGrouping::Teams
         }),
+        gap: None,
     }
+}
+
+/// The graphs panel's lines of each player's chance of winning, which only a game of two players
+/// has: any other game gets the panel's reason why not.
+fn win_chance_view(knobs: &Knobs, game_secs: u64) -> GraphsView {
+    let lines = match knobs.player_count() == 2 && !knobs.has_teams() {
+        true => {
+            let points = GRAPH_POINTS.min(game_secs as usize + 1).max(2);
+            let chances: Vec<f32> = (0..points)
+                .map(|point| {
+                    let t = game_secs as f64 * point as f64 / (points - 1) as f64;
+                    fake_win_chance(knobs, t)
+                })
+                .collect();
+            (0..2)
+                .map(|index| GraphLineView {
+                    label: player_name(knobs, index),
+                    color: overlay_ui::kit::theme::player_color(index),
+                    values: match index {
+                        0 => chances.clone(),
+                        _ => chances.iter().map(|chance| 100.0 - chance).collect(),
+                    },
+                })
+                .collect()
+        }
+        false => Vec::new(),
+    };
+    GraphsView {
+        series: GraphSeries::WinChance,
+        span_secs: game_secs as u32,
+        gap: lines.is_empty().then_some(GraphGap::NotOneOnOne),
+        lines,
+        grouping: None,
+    }
+}
+
+/// The first player's chance of beating the second at `t`, in percent, from what the fake game
+/// says their armies and workers are worth; even until the reading begins, or while a race is
+/// still a random pick.
+fn fake_win_chance(knobs: &Knobs, t: f64) -> f32 {
+    use overlay_ui::observer::advantage;
+    if t < f64::from(advantage::READ_FROM_SECS) {
+        return 50.0;
+    }
+    let score = |index: usize| {
+        let race = knobs.race(index);
+        let (minerals, gas) = army(index, t);
+        let (workers, _) = workers(index, t);
+        let started_with = match race {
+            RaceView::Zerg => 650.0,
+            _ => 600.0,
+        };
+        let owned = started_with + minerals as f32 + gas as f32 / 2.0 + 50.0 * workers as f32;
+        advantage::score(race, owned, 0.0, 0)
+    };
+    let chance = score(0).zip(score(1)).and_then(|(first, second)| {
+        advantage::win_chance(knobs.race(0), first, knobs.race(1), second)
+    });
+    chance.map_or(50.0, |chance| chance * 100.0)
 }
 
 /// One line's samples, summed over the players it is a line for and evenly spaced over the whole
@@ -789,6 +853,9 @@ fn sample(knobs: &Knobs, index: usize, series: GraphSeries, t: f64) -> f32 {
         GraphSeries::Supply => supply(knobs, index, t).0 as f32,
         GraphSeries::Workers => workers(index, t).0 as f32,
         GraphSeries::Kills => unit_trade(index, t).0 as f32,
+        GraphSeries::WinChance => {
+            unreachable!("a chance of winning is two players' together, plotted by win_chance_view")
+        }
     }
 }
 

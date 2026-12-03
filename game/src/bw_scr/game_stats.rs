@@ -29,7 +29,7 @@ mod unit_value;
 use std::collections::VecDeque;
 
 use bw_dat::{TechId, UnitId, UpgradeId};
-use overlay_ui::observer::{GraphSeries, Significance, TimelineEventKind};
+use overlay_ui::observer::{GraphSeries, RaceView, Significance, TimelineEventKind, advantage};
 
 pub(crate) use deaths::Death;
 pub(crate) use snapshot::{
@@ -38,9 +38,12 @@ pub(crate) use snapshot::{
 };
 pub(crate) use unit_value::DatUnits;
 
-use snapshot::PlayerSnapshot;
+use snapshot::{PlayerSnapshot, ResearchLevels};
 use timeline::Baseline;
-use unit_value::{HalfCost, UnitCatalog, counted_from_creation, counts_as_army, invested_cost};
+use unit_value::{
+    HalfCost, ResearchCatalog, UnitCatalog, counted_from_creation, counts_as_army, invested_cost,
+    morph_cost, owned_cost,
+};
 
 /// How many players the game keeps playable slots for, which is as many as anything here reports on.
 pub const MAX_PLAYERS: usize = 8;
@@ -121,6 +124,15 @@ pub struct Sample {
     pub razings_score: u32,
     pub worker_kills: u32,
     pub worker_losses: u32,
+    /// What everything they own cost, all told: units and buildings standing or being made, and
+    /// research done or underway (see [`owned_cost`]).
+    pub owned_minerals: u32,
+    pub owned_gas: u32,
+    /// What they have on hand and not yet spent.
+    pub bank_minerals: u32,
+    pub bank_gas: u32,
+    /// How many tiles of the map they can see.
+    pub tiles_seen: u32,
 }
 
 impl Sample {
@@ -202,6 +214,9 @@ pub struct GameStats {
     control_groups: [Vec<ControlGroup>; MAX_PLAYERS],
     /// How much of the map each player could see as of the last sample, or `None` before one.
     vision: Option<MapVision>,
+    /// The research every player had as the first sample found it, which they were given rather
+    /// than paid for: a melee game hands each race a few technologies from the start.
+    research_at_start: Option<ResearchLevels>,
     /// The frame `control_groups` and `vision` were read on.
     current_state_frame: Option<u32>,
     /// The last frame of the replay being watched, after which nothing more is sampled.
@@ -254,11 +269,15 @@ impl MapVision {
         if self.total == 0 {
             return 0.0;
         }
-        let seen: u32 = (0..=255u8)
+        self.tiles_seen_by(players) as f32 / self.total as f32
+    }
+
+    /// How many of the map's tiles at least one of `players` (a mask of player ids 0 to 7) can see.
+    pub fn tiles_seen_by(&self, players: u8) -> u32 {
+        (0..=255u8)
             .filter(|&hidden| !hidden & players != 0)
             .map(|hidden| self.hidden_from[hidden as usize])
-            .sum();
-        seen as f32 / self.total as f32
+            .sum()
     }
 }
 
@@ -271,6 +290,7 @@ impl GameStats {
             baselines: VecDeque::new(),
             control_groups: Default::default(),
             vision: None,
+            research_at_start: None,
             current_state_frame: None,
             end_frame: None,
             generation: 0,
@@ -303,7 +323,7 @@ impl GameStats {
         &mut self,
         frame: u32,
         resimulation: Resimulation,
-        catalog: &impl UnitCatalog,
+        catalog: &(impl UnitCatalog + ResearchCatalog),
         read: impl FnOnce() -> GameSnapshot,
     ) {
         if frame.is_multiple_of(SAMPLE_INTERVAL_FRAMES) {
@@ -352,7 +372,7 @@ impl GameStats {
         &mut self,
         mut snapshot: GameSnapshot,
         resimulation: Resimulation,
-        catalog: &impl UnitCatalog,
+        catalog: &(impl UnitCatalog + ResearchCatalog),
     ) {
         let frame = snapshot.frame;
         self.take_current_state(&mut snapshot, catalog);
@@ -367,10 +387,19 @@ impl GameStats {
             }
         }
         let events_forgotten = self.events.len() != events_before;
-        let row = SampleRow {
-            frame,
-            players: player_samples(&snapshot, catalog),
-        };
+        let research_at_start = self
+            .research_at_start
+            .get_or_insert_with(|| snapshot.research.clone());
+        let mut players = player_samples(&snapshot, catalog);
+        let owned = owned_by_player(&snapshot, research_at_start, catalog);
+        for (player, sample) in players.iter_mut().enumerate() {
+            (sample.owned_minerals, sample.owned_gas) = owned[player].whole();
+            sample.tiles_seen = self
+                .vision
+                .as_ref()
+                .map_or(0, |vision| vision.tiles_seen_by(1 << player));
+        }
+        let row = SampleRow { frame, players };
         // Events are only worked out against the sample one interval before this one. Anything
         // else is a gap the samples skipped over, and whatever happened in it can't be put at a
         // time.
@@ -632,30 +661,83 @@ impl<'a> StatsAsOf<'a> {
     /// hour of game time is thousands of samples: everything past one value per point is line
     /// segments shorter than a pixel. Spaced by frame rather than by sample, so a stretch the
     /// samples are sparse over takes up the time it lasted.
+    ///
+    /// A chance of winning is not one player's to plot: it is two players' together, read by
+    /// [`win_chance_series`](Self::win_chance_series), and nothing is read for it here.
     pub fn series(&self, player: u8, series: GraphSeries, points: usize) -> Vec<f32> {
-        let rows = self.rows;
-        if player as usize >= MAX_PLAYERS || rows.len() < 2 || points < 2 {
+        if player as usize >= MAX_PLAYERS || series == GraphSeries::WinChance {
             return Vec::new();
         }
-        let player = player as usize;
-        let points = points.min(rows.len());
-        let first = u64::from(rows[0].frame);
-        let span = u64::from(rows[rows.len() - 1].frame) - first;
-        (0..points)
-            .map(|point| {
-                let frame = first + span * point as u64 / (points - 1) as u64;
-                let index = rows
-                    .partition_point(|row| u64::from(row.frame) <= frame)
-                    .saturating_sub(1);
-                value_at(rows, index, player, series)
-            })
+        thinned(self.rows, points)
+            .map(|index| value_at(self.rows, index, player as usize, series))
             .collect()
+    }
+
+    /// Two players' chances of beating each other, in percent, read at the same moments
+    /// [`series`](Self::series) reads one player's history at. Even before the reading begins (see
+    /// [`advantage::READ_FROM_SECS`]), and wherever a race is not yet known to read it by.
+    pub fn win_chance_series(&self, players: [(u8, RaceView); 2], points: usize) -> [Vec<f32>; 2] {
+        if players
+            .iter()
+            .any(|&(player, _)| player as usize >= MAX_PLAYERS)
+        {
+            return Default::default();
+        }
+        let chances: Vec<f32> = thinned(self.rows, points)
+            .map(|index| win_chance_at(&self.rows[index], players))
+            .collect();
+        let others = chances.iter().map(|chance| 100.0 - chance).collect();
+        [chances, others]
     }
 
     /// What has happened, newest first.
     pub fn events(&self) -> impl Iterator<Item = &'a TimelineEvent> + use<'a> {
         self.events.iter().rev()
     }
+}
+
+/// Which of `rows` a plot no more than `points` wide reads (see [`StatsAsOf::series`]): evenly
+/// spaced by frame from the first to the last, each the newest at or before its frame. Nothing for
+/// fewer than two rows.
+fn thinned(rows: &[SampleRow], points: usize) -> impl Iterator<Item = usize> + use<'_> {
+    let points = match rows.len() < 2 || points < 2 {
+        true => 0,
+        false => points.min(rows.len()),
+    };
+    let first = rows.first().map_or(0, |row| u64::from(row.frame));
+    let span = rows.last().map_or(0, |row| u64::from(row.frame)) - first;
+    (0..points).map(move |point| {
+        let frame = first + span * point as u64 / (points - 1) as u64;
+        rows.partition_point(|row| u64::from(row.frame) <= frame)
+            .saturating_sub(1)
+    })
+}
+
+/// The first of two players' chance of beating the second in `row`, in percent: even before the
+/// reading begins, and wherever either race is not yet known.
+fn win_chance_at(
+    row: &SampleRow,
+    [(first, first_race), (second, second_race)]: [(u8, RaceView); 2],
+) -> f32 {
+    if row.frame < advantage::READ_FROM_SECS * SAMPLE_INTERVAL_FRAMES {
+        return 50.0;
+    }
+    let score = |player: u8, race: RaceView| {
+        let sample = &row.players[player as usize];
+        let value = |minerals: u32, gas: u32| minerals as f32 + gas as f32 / 2.0;
+        advantage::score(
+            race,
+            value(sample.owned_minerals, sample.owned_gas),
+            value(sample.bank_minerals, sample.bank_gas),
+            sample.tiles_seen,
+        )
+    };
+    score(first, first_race)
+        .zip(score(second, second_race))
+        .and_then(|(first_score, second_score)| {
+            advantage::win_chance(first_race, first_score, second_race, second_score)
+        })
+        .map_or(50.0, |chance| chance * 100.0)
 }
 
 /// What one player's sample in `rows[index]` is worth on a plot of `series`.
@@ -670,6 +752,8 @@ fn value_at(rows: &[SampleRow], index: usize, player: usize, series: GraphSeries
         GraphSeries::Supply => sample.supply_used as f32,
         GraphSeries::Workers => sample.workers as f32,
         GraphSeries::Kills => sample.units_killed as f32,
+        // Two players' together, which `series` reads none of: see `win_chance_series`.
+        GraphSeries::WinChance => f32::NAN,
     }
 }
 
@@ -771,6 +855,8 @@ fn player_samples(snapshot: &GameSnapshot, catalog: &impl UnitCatalog) -> [Sampl
         Sample {
             gathered_minerals: read.gathered_minerals,
             gathered_gas: read.gathered_gas,
+            bank_minerals: read.bank_minerals,
+            bank_gas: read.bank_gas,
             army_minerals,
             army_gas,
             workers: workers[player],
@@ -782,8 +868,68 @@ fn player_samples(snapshot: &GameSnapshot, catalog: &impl UnitCatalog) -> [Sampl
             razings_score: read.razings_score,
             worker_kills: read.worker_kills,
             worker_losses: read.worker_losses,
+            // Filled in by the caller, which has the research the game began with and the map's
+            // vision.
+            owned_minerals: 0,
+            owned_gas: 0,
+            tiles_seen: 0,
         }
     })
+}
+
+/// What every player owns, all told, for the score their chance of winning is read from: every
+/// living unit at what it cost (see [`owned_cost`]), what every egg and morph underway is becoming,
+/// and every upgrade and technology researched or underway past what they started with.
+fn owned_by_player(
+    snapshot: &GameSnapshot,
+    research_at_start: &ResearchLevels,
+    catalog: &(impl UnitCatalog + ResearchCatalog),
+) -> [HalfCost; MAX_PLAYERS] {
+    let mut owned = [HalfCost::default(); MAX_PLAYERS];
+    for unit in &snapshot.roster {
+        if let Some(total) = owned.get_mut(unit.player as usize) {
+            *total = total.add(owned_cost(catalog, unit.unit_id));
+        }
+    }
+    for morph in &snapshot.morphs {
+        if let Some(total) = owned.get_mut(morph.player as usize) {
+            *total = total.add(morph_cost(catalog, morph.from, morph.into));
+        }
+    }
+    for (player, total) in owned.iter_mut().enumerate() {
+        *total = total.add(research_spent(
+            &snapshot.research,
+            research_at_start,
+            player,
+            catalog,
+        ));
+    }
+    owned
+}
+
+/// What `player` has paid for research: every upgrade level and technology they have or have
+/// underway in `research` that they did not already have in `at_start`.
+fn research_spent(
+    research: &ResearchLevels,
+    at_start: &ResearchLevels,
+    player: usize,
+    catalog: &impl ResearchCatalog,
+) -> HalfCost {
+    let mut spent = HalfCost::default();
+    for id in 0..UPGRADE_COUNT as usize {
+        let reached = research.upgrade_level[player][id]
+            .saturating_add(u8::from(research.upgrade_in_progress[player][id]));
+        for level in at_start.upgrade_level[player][id].saturating_add(1)..=reached {
+            spent = spent.add(catalog.upgrade_cost(UpgradeId(id as u16), level));
+        }
+    }
+    for id in 0..TECH_COUNT as usize {
+        let has = research.tech_researched[player][id] || research.tech_in_progress[player][id];
+        if has && !at_start.tech_researched[player][id] {
+            spent = spent.add(catalog.tech_cost(TechId(id as u16)));
+        }
+    }
+    spent
 }
 
 /// How small a share of a group its second kind may hold and still be worth naming, as the divisor
@@ -870,7 +1016,7 @@ mod tests {
     use bw_dat::unit;
     use overlay_ui::observer::FightDegree;
 
-    use super::snapshot::{BuildingSite, DepotSite, ResearchLevels, RosterUnit};
+    use super::snapshot::{BuildingSite, DepotSite, Morph, ResearchLevels, RosterUnit};
     use super::unit_value::tests::FakeUnits;
     use super::*;
 
@@ -899,6 +1045,7 @@ mod tests {
             research_sites: Vec::new(),
             vision: None,
             roster: Vec::new(),
+            morphs: Vec::new(),
         }
     }
 
@@ -1432,6 +1579,96 @@ mod tests {
         // 50 for the pair, 12.5/37.5 for one scourge, 125/125 for the lurker, rounded down once.
         assert_eq!((samples[0].army_minerals, samples[0].army_gas), (187, 162));
         assert_eq!(samples[0].workers, 4);
+    }
+
+    /// One of `player`'s units, finished and standing at the same spot as every other.
+    fn standing(unique_id: u32, player: u8, unit_id: UnitId) -> RosterUnit {
+        RosterUnit {
+            unique_id,
+            player,
+            unit_id,
+            completed: true,
+            x: 100,
+            y: 200,
+        }
+    }
+
+    #[test]
+    fn a_player_owns_what_they_built_what_is_hatching_and_what_they_researched() {
+        let units = FakeUnits::standard();
+        let mut stats = GameStats::new();
+        let mut start = snapshot(SECOND);
+        start.research.tech_researched[0][3] = true;
+        stats.apply(start, Resimulation::Identical, &units);
+        let mut later = snapshot(2 * SECOND);
+        // The technology the game began with is not paid for again; the other one, and both
+        // levels of the upgrade (one done, one underway), are.
+        later.research.tech_researched[0][3] = true;
+        later.research.tech_researched[0][5] = true;
+        later.research.upgrade_level[0][1] = 1;
+        later.research.upgrade_in_progress[0][1] = true;
+        later.roster = vec![
+            standing(1, 0, unit::SPAWNING_POOL),
+            standing(2, 0, unit::EGG),
+        ];
+        later.morphs = vec![Morph {
+            player: 0,
+            from: unit::EGG,
+            into: unit::ZERGLING,
+        }];
+        later.players[0].bank_minerals = 75;
+        stats.apply(later, Resimulation::Identical, &units);
+        let sample = *stats.as_of(u32::MAX).latest(0).expect("sampled");
+        // A pool and its drone 250, a pair of zerglings 50, the technology 100/100, the upgrade's
+        // two levels 100/100 and 150/150.
+        assert_eq!((sample.owned_minerals, sample.owned_gas), (650, 350));
+        assert_eq!((sample.bank_minerals, sample.bank_gas), (75, 0));
+    }
+
+    #[test]
+    fn win_chances_are_even_until_the_reading_begins_and_make_a_hundred_together() {
+        let units = FakeUnits::standard();
+        let mut stats = GameStats::new();
+        // Two terrans past their start, a barracks each, one of them a marine ahead.
+        let game = |frame: u32| {
+            let mut snapshot = snapshot(frame);
+            for player in 0..2u8 {
+                let base = u32::from(player) * 100;
+                snapshot
+                    .roster
+                    .push(standing(base, player, unit::COMMAND_CENTER));
+                snapshot
+                    .roster
+                    .push(standing(base + 1, player, unit::BARRACKS));
+                for worker in 0..4 {
+                    snapshot
+                        .roster
+                        .push(standing(base + 10 + worker, player, unit::SCV));
+                }
+            }
+            snapshot.roster.push(standing(50, 0, unit::MARINE));
+            snapshot.roster.sort_unstable_by_key(|unit| unit.unique_id);
+            snapshot
+        };
+        for frame in (0..=5 * MINUTE).step_by(SECOND as usize) {
+            stats.apply(game(frame), Resimulation::Identical, &units);
+        }
+        let players = [(0, RaceView::Terran), (1, RaceView::Terran)];
+        let [ahead, behind] = stats.as_of(u32::MAX).win_chance_series(players, 1000);
+        assert_eq!(ahead.first(), Some(&50.0));
+        assert!(*ahead.last().unwrap() > 50.0);
+        assert!(
+            ahead
+                .iter()
+                .zip(&behind)
+                .all(|(one, other)| (one + other - 100.0).abs() < 1e-3)
+        );
+        assert!(
+            stats
+                .as_of(u32::MAX)
+                .series(0, GraphSeries::WinChance, 1000)
+                .is_empty()
+        );
     }
 
     /// Player 0's army value in `snapshot`.
