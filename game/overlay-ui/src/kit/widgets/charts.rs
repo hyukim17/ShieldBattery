@@ -1,5 +1,6 @@
 //! The plots and bars that turn a stream of numbers into something readable at a glance.
 
+use std::ops::Range;
 use std::sync::Arc;
 
 use egui::{
@@ -77,7 +78,8 @@ impl ValueAxis {
 pub struct Series<'a> {
     pub label: &'a str,
     pub color: Color32,
-    /// Evenly spaced samples, oldest first.
+    /// Evenly spaced samples, oldest first. A NaN is a moment the series has no value for: the line
+    /// breaks there, and the hover card leaves it out, rather than either inventing a value.
     pub values: &'a [f32],
     /// Whether the area under the line is washed in the series color.
     pub filled: bool,
@@ -92,14 +94,18 @@ pub struct Series<'a> {
 /// crosshair through the sample nearest the pointer, marks every series where it crosses, and hangs
 /// a card off the pointer listing what each of them is worth there. A host that forwards no pointer
 /// gets none of that and the same plot as ever.
+///
+/// A stretch of time no series has a value for is washed over and, given a `blank_label`, labeled
+/// with it, so an empty stretch reads as one on purpose rather than as a plot that failed to draw.
 pub fn line_plot(
     ui: &mut Ui,
     series: &[Series<'_>],
     size: Vec2,
     span_secs: u32,
     axis: ValueAxis,
+    blank_label: Option<&str>,
 ) -> Response {
-    draw_line_plot(ui, series, size, span_secs, axis, None).response
+    draw_line_plot(ui, series, size, span_secs, axis, blank_label, None).response
 }
 
 /// What a clickable plot reported back.
@@ -120,9 +126,18 @@ pub fn line_plot_clickable(
     size: Vec2,
     span_secs: u32,
     axis: ValueAxis,
+    blank_label: Option<&str>,
     click_hint: &str,
 ) -> PlotResponse {
-    draw_line_plot(ui, series, size, span_secs, axis, Some(click_hint))
+    draw_line_plot(
+        ui,
+        series,
+        size,
+        span_secs,
+        axis,
+        blank_label,
+        Some(click_hint),
+    )
 }
 
 fn draw_line_plot(
@@ -131,6 +146,7 @@ fn draw_line_plot(
     size: Vec2,
     span_secs: u32,
     axis: ValueAxis,
+    blank_label: Option<&str>,
     click_hint: Option<&str>,
 ) -> PlotResponse {
     let sense = match click_hint {
@@ -196,6 +212,29 @@ fn draw_line_plot(
         );
     }
 
+    let count = series
+        .iter()
+        .map(|line| line.values.len())
+        .max()
+        .unwrap_or(0);
+    for span in blank_spans(series, count) {
+        let left = sample_x(plot, span.start, count);
+        let right = sample_x(plot, span.end.min(count - 1), count);
+        let band = Rect::from_min_max(pos2(left, plot.top()), pos2(right, plot.bottom()));
+        ui.painter()
+            .rect_filled(band, 0, theme::alpha(GREY_BLUE40, 0.35));
+        if let Some(label) = blank_label {
+            let galley = text::body(11.0, BodyWeight::Regular)
+                .with_color(theme::TEXT_DIM)
+                .galley(ui, label);
+            // A label wider than its stretch would read as belonging to the lines beside it.
+            if galley.size().x + theme::SPACE_MD <= band.width() {
+                let at = band.center() - galley.size() * 0.5;
+                ui.painter().galley(at, galley, theme::TEXT_DIM);
+            }
+        }
+    }
+
     let hover = hover_state(&response, plot, series, top_value);
     let clicked_secs = hover
         .as_ref()
@@ -209,20 +248,29 @@ fn draw_line_plot(
     }
 
     for (slot, line) in series.iter().enumerate() {
-        let points = plot_points(plot, line.values, top_value);
-        if points.len() < 2 {
-            continue;
-        }
-        if line.filled {
-            ui.painter()
-                .add(area_under(&points, plot.bottom(), line.color));
-        }
         let width = match hover.as_ref().is_some_and(|hover| hover.is_nearest(slot)) {
             true => LINE_WIDTH_NEAR,
             false => LINE_WIDTH,
         };
-        ui.painter()
-            .add(Shape::line(points, Stroke::new(width, line.color)));
+        for run in valued_runs(line.values) {
+            let points: Vec<Pos2> = run
+                .map(|index| {
+                    pos2(
+                        sample_x(plot, index, line.values.len()),
+                        sample_y(plot, line.values[index], top_value),
+                    )
+                })
+                .collect();
+            if points.len() < 2 {
+                continue;
+            }
+            if line.filled {
+                ui.painter()
+                    .add(area_under(&points, plot.bottom(), line.color));
+            }
+            ui.painter()
+                .add(Shape::line(points, Stroke::new(width, line.color)));
+        }
     }
 
     for (fraction, secs) in [(0.0f32, 0), (0.5, span_secs / 2), (1.0, span_secs)] {
@@ -349,11 +397,11 @@ fn hover_state(
                 value,
                 y: sample_y(plot, value, top_value),
             })
+            .filter(|reading| reading.value.is_finite())
         })
         .collect();
-    if readings.is_empty() {
-        return None;
-    }
+    // A moment no series has a value for still has a time, which is what the card says and what
+    // a click there picks.
     let distances: Vec<f32> = readings.iter().map(|reading| reading.y).collect();
     Some(Hover {
         index,
@@ -611,6 +659,46 @@ pub fn share_bar(
     response
 }
 
+/// The stretches of `values` that have a value at every sample, each as the range of their indices.
+fn valued_runs(values: &[f32]) -> Vec<Range<usize>> {
+    let mut runs = Vec::new();
+    let mut start = None;
+    for (index, value) in values.iter().enumerate() {
+        match (value.is_finite(), start) {
+            (true, None) => start = Some(index),
+            (false, Some(from)) => {
+                runs.push(from..index);
+                start = None;
+            }
+            _ => {}
+        }
+    }
+    if let Some(from) = start {
+        runs.push(from..values.len());
+    }
+    runs
+}
+
+/// The stretches of a plot's `count` samples that no series has a value for, each as the range of
+/// their indices. A series shorter than the others holds at its last sample, as it is drawn.
+fn blank_spans(series: &[Series<'_>], count: usize) -> Vec<Range<usize>> {
+    let blank = |index: usize| {
+        series.iter().all(|line| {
+            line.values
+                .get(index.min(line.values.len().saturating_sub(1)))
+                .is_none_or(|value| !value.is_finite())
+        })
+    };
+    let mut spans: Vec<Range<usize>> = Vec::new();
+    for index in (0..count).filter(|&index| blank(index)) {
+        match spans.last_mut() {
+            Some(span) if span.end == index => span.end = index + 1,
+            _ => spans.push(index..index + 1),
+        }
+    }
+    spans
+}
+
 /// Maps evenly spaced samples onto a rect, oldest at the left edge.
 fn plot_points(rect: Rect, values: &[f32], top_value: f32) -> Vec<Pos2> {
     values
@@ -708,6 +796,34 @@ mod tests {
         assert_eq!(ValueAxis::Percent.label(50.0), "50%");
         assert_eq!(ValueAxis::Percent.label(63.6), "64%");
         assert_eq!(ValueAxis::Counts.label(1200.0), "1.2k");
+    }
+
+    #[test]
+    fn a_line_breaks_where_it_has_no_value() {
+        let values = [f32::NAN, f32::NAN, 1.0, 2.0, f32::NAN, 3.0, 4.0];
+        assert_eq!(valued_runs(&values), vec![2..4, 5..7]);
+        assert_eq!(valued_runs(&[1.0, 2.0]), vec![0..2]);
+        assert!(valued_runs(&[f32::NAN]).is_empty());
+    }
+
+    #[test]
+    fn a_stretch_is_blank_only_where_every_line_is() {
+        let early = [f32::NAN, f32::NAN, f32::NAN, 60.0, 70.0];
+        let late = [f32::NAN, 55.0, f32::NAN, 40.0, 30.0];
+        fn series(values: &[f32]) -> Series<'_> {
+            Series {
+                label: "",
+                color: Color32::WHITE,
+                values,
+                filled: false,
+            }
+        }
+        assert_eq!(blank_spans(&[series(&early)], 5), vec![0..3]);
+        assert_eq!(
+            blank_spans(&[series(&early), series(&late)], 5),
+            vec![0..1, 2..3]
+        );
+        assert!(blank_spans(&[series(&[1.0, 2.0])], 2).is_empty());
     }
 
     #[test]

@@ -791,12 +791,12 @@ fn win_chance_view(knobs: &Knobs, game_secs: u64) -> GraphsView {
 }
 
 /// The first player's chance of beating the second at `t`, in percent, from what the fake game
-/// says their armies and workers are worth; even until the reading begins, or while a race is
-/// still a random pick.
+/// says their armies and workers are worth; no value (NaN) before the reading begins, or while a
+/// race is still a random pick.
 fn fake_win_chance(knobs: &Knobs, t: f64) -> f32 {
     use overlay_ui::observer::advantage;
     if t < f64::from(advantage::READ_FROM_SECS) {
-        return 50.0;
+        return f32::NAN;
     }
     let score = |index: usize| {
         let race = knobs.race(index);
@@ -812,7 +812,7 @@ fn fake_win_chance(knobs: &Knobs, t: f64) -> f32 {
     let chance = score(0).zip(score(1)).and_then(|(first, second)| {
         advantage::win_chance(knobs.race(0), first, knobs.race(1), second)
     });
-    chance.map_or(50.0, |chance| chance * 100.0)
+    chance.map_or(f32::NAN, |chance| chance * 100.0)
 }
 
 /// One line's samples, summed over the players it is a line for and evenly spaced over the whole

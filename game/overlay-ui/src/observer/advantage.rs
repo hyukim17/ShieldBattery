@@ -30,9 +30,11 @@ const SIZE_POWER: f32 = 0.75;
 /// How steeply a scaled gap, past the matchup's even one, turns into a chance of winning.
 const SLOPE: f32 = 1.94;
 
-/// How far into a game its reading begins, in seconds. Before then both players are still in
-/// their opening, which nothing about the score says anything about yet.
-pub const READ_FROM_SECS: u32 = 180;
+/// How far into a game its reading begins, in seconds. Before then both players are still in their
+/// opening, which the score says next to nothing about: who wins a game is a coin flip by its score
+/// at two minutes, and barely better at three. Nothing is read before this, rather than a chance
+/// that would look like a finding.
+pub const READ_FROM_SECS: u32 = 240;
 
 /// What a player of each race starts the game owning, valued the way the score values it: four
 /// workers and a town hall, and for a zerg an overlord too, whose hatchery is valued with the drone

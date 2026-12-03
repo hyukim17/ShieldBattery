@@ -674,8 +674,9 @@ impl<'a> StatsAsOf<'a> {
     }
 
     /// Two players' chances of beating each other, in percent, read at the same moments
-    /// [`series`](Self::series) reads one player's history at. Even before the reading begins (see
-    /// [`advantage::READ_FROM_SECS`]), and wherever a race is not yet known to read it by.
+    /// [`series`](Self::series) reads one player's history at. No value (NaN, which the plot leaves
+    /// blank) before the reading begins (see [`advantage::READ_FROM_SECS`]), and wherever a race is
+    /// not yet known to read it by.
     pub fn win_chance_series(&self, players: [(u8, RaceView); 2], points: usize) -> [Vec<f32>; 2] {
         if players
             .iter()
@@ -713,14 +714,14 @@ fn thinned(rows: &[SampleRow], points: usize) -> impl Iterator<Item = usize> + u
     })
 }
 
-/// The first of two players' chance of beating the second in `row`, in percent: even before the
-/// reading begins, and wherever either race is not yet known.
+/// The first of two players' chance of beating the second in `row`, in percent: no value (NaN)
+/// before the reading begins, and wherever either race is not yet known.
 fn win_chance_at(
     row: &SampleRow,
     [(first, first_race), (second, second_race)]: [(u8, RaceView); 2],
 ) -> f32 {
     if row.frame < advantage::READ_FROM_SECS * SAMPLE_INTERVAL_FRAMES {
-        return 50.0;
+        return f32::NAN;
     }
     let score = |player: u8, race: RaceView| {
         let sample = &row.players[player as usize];
@@ -737,7 +738,7 @@ fn win_chance_at(
         .and_then(|(first_score, second_score)| {
             advantage::win_chance(first_race, first_score, second_race, second_score)
         })
-        .map_or(50.0, |chance| chance * 100.0)
+        .map_or(f32::NAN, |chance| chance * 100.0)
 }
 
 /// What one player's sample in `rows[index]` is worth on a plot of `series`.
@@ -1626,7 +1627,7 @@ mod tests {
     }
 
     #[test]
-    fn win_chances_are_even_until_the_reading_begins_and_make_a_hundred_together() {
+    fn win_chances_are_blank_until_the_reading_begins_and_make_a_hundred_together() {
         let units = FakeUnits::standard();
         let mut stats = GameStats::new();
         // Two terrans past their start, a barracks each, one of them a marine ahead.
@@ -1655,13 +1656,17 @@ mod tests {
         }
         let players = [(0, RaceView::Terran), (1, RaceView::Terran)];
         let [ahead, behind] = stats.as_of(u32::MAX).win_chance_series(players, 1000);
-        assert_eq!(ahead.first(), Some(&50.0));
+        assert!(ahead.first().unwrap().is_nan() && behind.first().unwrap().is_nan());
         assert!(*ahead.last().unwrap() > 50.0);
+        let read: Vec<(&f32, &f32)> = ahead
+            .iter()
+            .zip(&behind)
+            .filter(|(one, _)| !one.is_nan())
+            .collect();
+        assert!(!read.is_empty());
         assert!(
-            ahead
-                .iter()
-                .zip(&behind)
-                .all(|(one, other)| (one + other - 100.0).abs() < 1e-3)
+            read.iter()
+                .all(|(one, other)| (*one + *other - 100.0).abs() < 1e-3)
         );
         assert!(
             stats

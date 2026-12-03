@@ -109,6 +109,16 @@ impl GraphSeries {
         }
     }
 
+    /// What the plot says over a stretch of the game this series has no value for, where it has
+    /// one: a chance of winning is not read in the opening, which nothing about the game says
+    /// enough about yet (see [`crate::observer::advantage::READ_FROM_SECS`]).
+    fn blank_label(self) -> Option<String> {
+        match self {
+            GraphSeries::WinChance => Some(tr!("observer.winChanceTooEarly", "Too early to call")),
+            _ => None,
+        }
+    }
+
     /// What this series is called, which is what its tab is labeled with.
     pub fn title(self) -> String {
         match self {
@@ -294,11 +304,21 @@ fn draw_panel(
         })
         .collect();
     let axis = view.series.axis();
+    let blank = view.series.blank_label();
     let seek_secs = if seekable {
         let hint = tr!("observer.graphSeekHint", "Click to jump here");
-        widgets::line_plot_clickable(ui, &series, size, view.span_secs, axis, &hint).clicked_secs
+        widgets::line_plot_clickable(
+            ui,
+            &series,
+            size,
+            view.span_secs,
+            axis,
+            blank.as_deref(),
+            &hint,
+        )
+        .clicked_secs
     } else {
-        widgets::line_plot(ui, &series, size, view.span_secs, axis);
+        widgets::line_plot(ui, &series, size, view.span_secs, axis, blank.as_deref());
         None
     };
     (picked, seek_secs)
@@ -441,6 +461,17 @@ mod tests {
                 _ => ValueAxis::Counts,
             };
             assert_eq!(series.axis(), expected, "{series:?}");
+        }
+    }
+
+    #[test]
+    fn only_a_chance_of_winning_says_why_its_opening_is_blank() {
+        for series in GraphSeries::ALL {
+            assert_eq!(
+                series.blank_label().is_some(),
+                series == GraphSeries::WinChance,
+                "{series:?}"
+            );
         }
     }
 
