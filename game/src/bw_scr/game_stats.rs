@@ -403,10 +403,8 @@ impl GameStats {
             .get_or_insert_with(|| snapshot.research.clone());
         let mut players = player_samples(&snapshot, catalog);
         let owned = owned_by_player(&snapshot, research_at_start, &self.taken, catalog);
-        let minerals_left = minerals_left_by_player(&snapshot);
         for (player, sample) in players.iter_mut().enumerate() {
             (sample.owned_minerals, sample.owned_gas) = owned[player].whole();
-            sample.minerals_left = minerals_left[player];
             sample.tiles_seen = self
                 .vision
                 .as_ref()
@@ -735,27 +733,23 @@ fn win_chance_at(
     row: &SampleRow,
     [(first, first_race), (second, second_race)]: [(u8, RaceView); 2],
 ) -> f32 {
-    let minutes = advantage::minutes(row.frame);
     let side = |player: u8, race: RaceView| {
         let sample = &row.players[player as usize];
         let value = |minerals: u32, gas: u32| minerals as f32 + gas as f32 / 2.0;
-        let score = advantage::score(
+        advantage::Side {
             race,
-            value(sample.owned_minerals, sample.owned_gas),
-            value(sample.bank_minerals, sample.bank_gas),
-            sample.tiles_seen,
-            minutes,
-        )?;
-        Some(advantage::Side {
-            race,
-            score,
+            owned: value(sample.owned_minerals, sample.owned_gas),
+            bank: value(sample.bank_minerals, sample.bank_gas),
+            tiles_seen: sample.tiles_seen,
             minerals_left: sample.minerals_left as f32,
-        })
+        }
     };
-    side(first, first_race)
-        .zip(side(second, second_race))
-        .and_then(|(first, second)| advantage::win_chance(minutes, first, second))
-        .map_or(f32::NAN, |chance| chance * 100.0)
+    advantage::win_chance(
+        advantage::minutes(row.frame),
+        side(first, first_race),
+        side(second, second_race),
+    )
+    .map_or(f32::NAN, |chance| chance * 100.0)
 }
 
 /// What one player's sample in `rows[index]` is worth on a plot of `series`.
@@ -867,6 +861,7 @@ fn player_samples(snapshot: &GameSnapshot, catalog: &impl UnitCatalog) -> [Sampl
             }
         }
     }
+    let minerals_left = minerals_left_by_player(snapshot);
     std::array::from_fn(|player| {
         let read = &snapshot.players[player];
         let (army_minerals, army_gas) = army[player].whole();
@@ -886,12 +881,12 @@ fn player_samples(snapshot: &GameSnapshot, catalog: &impl UnitCatalog) -> [Sampl
             razings_score: read.razings_score,
             worker_kills: read.worker_kills,
             worker_losses: read.worker_losses,
+            minerals_left: minerals_left[player],
             // Filled in by the caller, which has the research the game began with and the map's
-            // vision, and works out every player's minerals left at once.
+            // vision.
             owned_minerals: 0,
             owned_gas: 0,
             tiles_seen: 0,
-            minerals_left: 0,
         }
     })
 }
@@ -1900,6 +1895,64 @@ mod tests {
                 .minerals_left
         };
         assert_eq!((sampled(0), sampled(1)), (2000, 1000));
+    }
+
+    #[test]
+    fn a_terran_with_more_left_to_mine_is_ahead_from_eight_minutes() {
+        let units = FakeUnits::standard();
+        let mut stats = GameStats::new();
+        // Two terrans alike in everything but the fields at their halls, player 0's the fuller.
+        let game = |frame: u32| {
+            let mut snapshot = snapshot(frame);
+            for player in 0..2u8 {
+                let base = u32::from(player) * 100;
+                let hall = (1000 + 2000 * i16::from(player), 1000);
+                snapshot
+                    .roster
+                    .push(standing(base, player, unit::COMMAND_CENTER));
+                snapshot
+                    .roster
+                    .push(standing(base + 1, player, unit::BARRACKS));
+                for worker in 0..4 {
+                    snapshot
+                        .roster
+                        .push(standing(base + 10 + worker, player, unit::SCV));
+                }
+                snapshot.depots.push(DepotSite {
+                    player,
+                    ..depot(base, unit::COMMAND_CENTER, hall)
+                });
+                for field in 0..8 {
+                    snapshot.mineral_fields.push(MineralField {
+                        x: hall.0 - 200,
+                        y: hall.1 - 100 + 25 * field,
+                        minerals: if player == 0 { 1500 } else { 500 },
+                    });
+                }
+            }
+            snapshot.roster.sort_unstable_by_key(|unit| unit.unique_id);
+            snapshot
+        };
+        let last = 12 * MINUTE;
+        for frame in (0..=last).step_by(SECOND as usize) {
+            stats.apply(game(frame), Resimulation::Identical, &units);
+        }
+        let players = [(0, RaceView::Terran), (1, RaceView::Terran)];
+        let rows = (last / SECOND + 1) as usize;
+        let [richer, poorer] = stats.as_of(u32::MAX).win_chance_series(players, rows);
+        assert_eq!(richer.len(), rows);
+        // One point a sample, so point `i` is frame `i * SECOND`.
+        let minutes = |point: usize| advantage::minutes(point as u32 * SECOND);
+        for (point, (&one, &other)) in richer.iter().zip(&poorer).enumerate() {
+            if one.is_nan() {
+                continue;
+            }
+            assert!((one + other - 100.0).abs() < 1e-3, "{one} + {other}");
+            if minutes(point) <= 8.0 {
+                assert_eq!(one, 50.0, "at {} minutes", minutes(point));
+            }
+        }
+        assert!(*richer.last().unwrap() > 55.0, "{richer:?}");
     }
 
     /// Player 0's army value in `snapshot`.

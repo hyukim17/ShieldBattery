@@ -174,7 +174,7 @@ const MARKER_CARD_DOT: f32 = 8.0;
 pub const FRAME_DELAY_MS: [u32; 7] = [167, 111, 83, 67, 56, 48, 42];
 
 /// The ladder position at which the frame delay is divided by the playback multiplier.
-const FASTEST_SPEED_INDEX: u32 = 6;
+pub(crate) const FASTEST_SPEED_INDEX: u32 = 6;
 
 /// The ladder position at which it is multiplied by it instead, which is how a replay is played
 /// back slower than it was recorded.

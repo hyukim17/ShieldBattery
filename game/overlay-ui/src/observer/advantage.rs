@@ -5,9 +5,9 @@
 //! unspent bank and a fifth of a mineral for every tile of the map they can see. That is what they
 //! have mined less what they have lost, with banked money counted at less than its worth. Money
 //! banked is worth less than money spent, because it has not yet become anything that mines or
-//! fights, and almost nothing past the first ten minutes, by when a big bank is mostly money a
-//! player cannot spend; sight is worth something of its own, because a player who sees the map can
-//! act on it before the other side knows there is anything to act on.
+//! fights, and less again from eleven minutes on, by when a big bank is mostly money a player
+//! cannot spend; sight is worth something of its own, because a player who sees the map can act on
+//! it before the other side knows there is anything to act on.
 //!
 //! Two scores become a chance of winning through the gap between them, scaled by the three-quarter
 //! power of their sum: a lead of a few hundred minerals decides an opening and is a rounding error
@@ -23,26 +23,28 @@
 //! game with more than two players, which is why only a one-on-one is read at all.
 
 use crate::observer::RaceView;
+use crate::playback_controls::{FASTEST_SPEED_INDEX, FRAME_DELAY_MS};
 
 /// What a tile of the map in a player's sight is worth to their score.
 const TILE_SEEN_WORTH: f32 = 0.2;
 
-/// How much of a player's unspent bank counts toward their score through the first of these
-/// minutes, and from the second on, in a straight line between the two.
-const BANK_WORTH: [(f32, f32); 2] = [(9.0, 0.5), (11.0, 0.15)];
+/// How much of a player's unspent bank counts toward their score, early and late.
+const BANK_WORTH: (f32, f32) = (0.5, 0.15);
+
+/// The minutes between which a bank's worth falls from the first of [`BANK_WORTH`] to the second,
+/// in a straight line.
+const BANK_WORTH_FALLS: (f32, f32) = (9.0, 11.0);
 
 /// The power of the two scores' sum that the gap between them is divided by.
 const SIZE_POWER: f32 = 0.75;
-
-/// How long a frame lasts at the speed ShieldBattery's games are played at, in milliseconds.
-const FRAME_MS: f32 = 42.0;
 
 /// The minutes of game time each matchup's curve is given at. Between two of them a curve is read
 /// off the straight line joining them; before the first and past the last it holds still.
 const CURVE_MINUTES: [f32; 10] = [2.0, 3.0, 4.0, 5.0, 6.0, 8.0, 10.0, 13.0, 16.0, 20.0];
 
-/// How the minerals left at two terrans' town halls come to count, from nothing at the first of
-/// these minutes to all of [`MatchupCurve::minerals_left`] at the second.
+/// How the minerals left at each side's town halls come to count, in a matchup whose curve gives
+/// them any weight: from nothing at the first of these minutes to all of
+/// [`MatchupCurve::minerals_left`] at the second.
 const MINERALS_LEFT_GROWS: (f32, f32) = (8.0, 10.0);
 
 /// How a matchup's scaled gap becomes the chance of winning of the first race it names, at each of
@@ -61,76 +63,91 @@ struct MatchupCurve {
     minerals_left: f32,
 }
 
-const ZERG_TERRAN: MatchupCurve = MatchupCurve {
-    slope: [
+/// The offsets of a mirror's curve.
+const EVEN: [f32; CURVE_MINUTES.len()] = [0.0; CURVE_MINUTES.len()];
+
+/// A curve read from four minutes on, which gives minerals left no weight.
+const fn curve(
+    slope: [f32; CURVE_MINUTES.len()],
+    offset: [f32; CURVE_MINUTES.len()],
+) -> MatchupCurve {
+    MatchupCurve {
+        slope,
+        offset,
+        reads_from: 4.0,
+        minerals_left: 0.0,
+    }
+}
+
+const ZERG_TERRAN: MatchupCurve = curve(
+    [
         0.263, 1.118, 1.808, 1.983, 1.897, 2.050, 1.738, 1.454, 1.442, 1.362,
     ],
-    offset: [
+    [
         -0.180, -0.231, -0.384, -0.374, -0.407, -0.524, -0.410, -0.009, 0.344, 0.282,
     ],
-    reads_from: 4.0,
-    minerals_left: 0.0,
-};
+);
 
-const ZERG_PROTOSS: MatchupCurve = MatchupCurve {
-    slope: [
+const ZERG_PROTOSS: MatchupCurve = curve(
+    [
         0.618, 1.309, 1.806, 2.155, 2.087, 2.187, 1.976, 1.584, 1.583, 1.363,
     ],
-    offset: [
+    [
         0.004, 0.144, 0.363, 0.591, 0.756, 0.877, 0.637, 0.435, 0.698, 0.437,
     ],
-    reads_from: 4.0,
-    minerals_left: 0.0,
-};
+);
 
-const PROTOSS_TERRAN: MatchupCurve = MatchupCurve {
-    slope: [
+const PROTOSS_TERRAN: MatchupCurve = curve(
+    [
         0.907, 1.351, 1.848, 1.968, 2.013, 1.889, 1.835, 1.762, 1.689, 1.606,
     ],
-    offset: [
+    [
         -0.266, -0.430, -0.779, -0.893, -0.957, -0.985, -1.095, -1.254, -1.189, -1.059,
     ],
-    reads_from: 4.0,
-    minerals_left: 0.0,
-};
+);
 
 const TERRAN_TERRAN: MatchupCurve = MatchupCurve {
-    slope: [
-        1.025, 1.778, 1.717, 2.299, 2.166, 1.789, 1.619, 1.483, 1.340, 1.297,
-    ],
-    offset: [0.0; CURVE_MINUTES.len()],
     // A terran mirror's fourth minute sorts winners from losers worse than any other matchup's.
     reads_from: 5.0,
     minerals_left: 0.097,
+    ..curve(
+        [
+            1.025, 1.778, 1.717, 2.299, 2.166, 1.789, 1.619, 1.483, 1.340, 1.297,
+        ],
+        EVEN,
+    )
 };
 
-const PROTOSS_PROTOSS: MatchupCurve = MatchupCurve {
-    slope: [
+const PROTOSS_PROTOSS: MatchupCurve = curve(
+    [
         1.091, 1.506, 2.068, 2.020, 2.084, 1.892, 1.919, 1.896, 1.853, 1.963,
     ],
-    offset: [0.0; CURVE_MINUTES.len()],
-    reads_from: 4.0,
-    minerals_left: 0.0,
-};
+    EVEN,
+);
 
-const ZERG_ZERG: MatchupCurve = MatchupCurve {
-    slope: [
+const ZERG_ZERG: MatchupCurve = curve(
+    [
         0.302, 1.141, 2.134, 2.078, 2.413, 2.233, 1.949, 1.831, 1.748, 1.177,
     ],
-    offset: [0.0; CURVE_MINUTES.len()],
-    reads_from: 4.0,
-    minerals_left: 0.0,
-};
+    EVEN,
+);
 
-/// How many minutes of game time `frame` is into a game.
+/// How many minutes of game time `frame` is into a game, at the fastest speed, which
+/// ShieldBattery's games are played at.
 pub fn minutes(frame: u32) -> f32 {
-    frame as f32 * FRAME_MS / 60_000.0
+    frame as f32 * FRAME_DELAY_MS[FASTEST_SPEED_INDEX as usize] as f32 / 60_000.0
+}
+
+/// How far `minutes` has come from the first of two minutes to the second, from 0 to 1: 0 before
+/// the first, 1 past the second.
+fn ramp(minutes: f32, (from, to): (f32, f32)) -> f32 {
+    ((minutes - from) / (to - from)).clamp(0.0, 1.0)
 }
 
 /// How much of a player's unspent bank counts toward their score `minutes` into the game.
 fn bank_worth(minutes: f32) -> f32 {
-    let [(from, early), (to, late)] = BANK_WORTH;
-    early + (late - early) * ((minutes - from) / (to - from)).clamp(0.0, 1.0)
+    let (early, late) = BANK_WORTH;
+    early + (late - early) * ramp(minutes, BANK_WORTH_FALLS)
 }
 
 /// What a player of each race starts the game with, valued the way the score values it: four
@@ -150,30 +167,33 @@ fn starting_worth(race: RaceView) -> Option<f32> {
     }
 }
 
-/// A player's score `minutes` into the game.
-///
-/// `owned` is what everything they own cost, all told: every unit and building standing or being
-/// made, an egg as what hatches from it, a building partway through a morph as what it becomes,
-/// every unit paid for in a queue, and every upgrade and technology researched or underway. `bank`
-/// is what they have not spent. Both are in minerals, with gas counted at half. `None` for a race
-/// not yet known, whose starting units are not either.
-pub fn score(race: RaceView, owned: f32, bank: f32, tiles_seen: u32, minutes: f32) -> Option<f32> {
-    Some(
-        owned - starting_worth(race)?
-            + bank_worth(minutes) * bank
-            + TILE_SEEN_WORTH * tiles_seen as f32,
-    )
-}
-
-/// One player's side of a one-on-one game, as their chance of winning is read from it.
+/// One player's side of a one-on-one game: what their chance of winning is read from.
 #[derive(Copy, Clone, Debug)]
 pub struct Side {
     pub race: RaceView,
-    /// Their [`score`].
-    pub score: f32,
+    /// What everything they own cost, all told: every unit and building standing or being made,
+    /// an egg as what hatches from it, a building partway through a morph as what it becomes, every
+    /// unit paid for in a queue, and every upgrade and technology researched or underway. In
+    /// minerals, with gas counted at half.
+    pub owned: f32,
+    /// What they have not spent, counted the same way.
+    pub bank: f32,
+    pub tiles_seen: u32,
     /// The minerals left in every field whose nearest working town hall is theirs and close
     /// enough to mine it from.
     pub minerals_left: f32,
+}
+
+impl Side {
+    /// Their score `minutes` into the game. `None` for a race not yet known, whose starting units
+    /// are not either.
+    fn score(&self, minutes: f32) -> Option<f32> {
+        Some(
+            self.owned - starting_worth(self.race)?
+                + bank_worth(minutes) * self.bank
+                + TILE_SEEN_WORTH * self.tiles_seen as f32,
+        )
+    }
 }
 
 /// The curve for a player of `race` facing one of `opponent`, and which way round it is read: 1
@@ -205,8 +225,7 @@ fn at_minutes(values: &[f32; CURVE_MINUTES.len()], minutes: f32) -> f32 {
     if after == CURVE_MINUTES.len() {
         return values[after - 1];
     }
-    let (from, to) = (CURVE_MINUTES[after - 1], CURVE_MINUTES[after]);
-    let along = (minutes - from) / (to - from);
+    let along = ramp(minutes, (CURVE_MINUTES[after - 1], CURVE_MINUTES[after]));
     values[after - 1] + (values[after] - values[after - 1]) * along
 }
 
@@ -223,15 +242,14 @@ fn scaled_gap(mine: f32, theirs: f32) -> f32 {
 /// in its first seconds comes near.
 pub fn win_chance(minutes: f32, player: Side, opponent: Side) -> Option<f32> {
     let (curve, way) = matchup(player.race, opponent.race)?;
-    if minutes < curve.reads_from || player.score + opponent.score <= 0.0 {
+    let (score, opponent_score) = (player.score(minutes)?, opponent.score(minutes)?);
+    if minutes < curve.reads_from || score + opponent_score <= 0.0 {
         return None;
     }
-    let (grows_from, grows_to) = MINERALS_LEFT_GROWS;
-    let minerals_left_counts = ((minutes - grows_from) / (grows_to - grows_from)).clamp(0.0, 1.0);
-    let log_odds = at_minutes(&curve.slope, minutes) * scaled_gap(player.score, opponent.score)
+    let log_odds = at_minutes(&curve.slope, minutes) * scaled_gap(score, opponent_score)
         + way * at_minutes(&curve.offset, minutes)
         + curve.minerals_left
-            * minerals_left_counts
+            * ramp(minutes, MINERALS_LEFT_GROWS)
             * scaled_gap(player.minerals_left, opponent.minerals_left);
     Some(1.0 / (1.0 + (-log_odds).exp()))
 }
@@ -246,10 +264,13 @@ mod tests {
         (left - right).abs() < 1e-5
     }
 
+    /// A side whose score is `score`, all of it in what they own.
     fn side(race: RaceView, score: f32) -> Side {
         Side {
             race,
-            score,
+            owned: score + starting_worth(race).unwrap_or(0.0),
+            bank: 0.0,
+            tiles_seen: 0,
             minerals_left: 0.0,
         }
     }
@@ -261,18 +282,28 @@ mod tests {
 
     #[test]
     fn a_score_counts_what_was_paid_for_part_of_the_bank_and_the_sight() {
+        let start = |race: RaceView, owned: f32, tiles_seen: u32| Side {
+            race,
+            owned,
+            bank: 50.0,
+            tiles_seen,
+            minerals_left: 0.0,
+        };
         // A terran who has mined nothing and built nothing, on the 50 they began with and seeing 400
         // tiles: half of a bank they were given counts against them, and their sight for them.
-        assert_eq!(score(RaceView::Terran, 600.0, 50.0, 400, 5.0), Some(55.0));
+        assert_eq!(start(RaceView::Terran, 600.0, 400).score(5.0), Some(55.0));
         // A zerg's start is worth more, an overlord and a drone's worth of hatchery more.
-        assert_eq!(score(RaceView::Zerg, 650.0, 50.0, 0, 5.0), Some(-25.0));
-        assert_eq!(score(RaceView::Random, 650.0, 0.0, 0, 5.0), None);
+        assert_eq!(start(RaceView::Zerg, 650.0, 0).score(5.0), Some(-25.0));
+        assert_eq!(start(RaceView::Random, 650.0, 0).score(5.0), None);
     }
 
     #[test]
     fn a_bank_counts_for_less_from_nine_minutes_to_eleven() {
-        let bank_of_a_hundred =
-            |minutes: f32| score(RaceView::Terran, 650.0, 100.0, 0, minutes).unwrap();
+        let banker = Side {
+            bank: 100.0,
+            ..side(RaceView::Terran, 0.0)
+        };
+        let bank_of_a_hundred = |minutes: f32| banker.score(minutes).unwrap();
         assert!(close(bank_of_a_hundred(9.0), 50.0));
         assert!(close(bank_of_a_hundred(10.0), 32.5));
         assert!(close(bank_of_a_hundred(11.0), 15.0));
@@ -320,14 +351,12 @@ mod tests {
             for opponent in RACES {
                 for minutes in [5.5, 9.0, 14.0, 30.0] {
                     let player = Side {
-                        race,
-                        score: 5200.0,
                         minerals_left: 4000.0,
+                        ..side(race, 5200.0)
                     };
                     let other = Side {
-                        race: opponent,
-                        score: 4700.0,
                         minerals_left: 9000.0,
+                        ..side(opponent, 4700.0)
                     };
                     let one = win_chance(minutes, player, other).unwrap();
                     let two = win_chance(minutes, other, player).unwrap();
@@ -355,7 +384,18 @@ mod tests {
     }
 
     #[test]
-    fn a_lead_counts_for_less_as_the_game_grows() {
+    fn the_same_lead_decides_less_late_in_a_game() {
+        let (ahead, behind) = (
+            side(RaceView::Terran, 5200.0),
+            side(RaceView::Terran, 4800.0),
+        );
+        let early = win_chance(5.0, ahead, behind).unwrap();
+        let late = win_chance(16.0, ahead, behind).unwrap();
+        assert!(early > late && late > 0.5, "{early} then {late}");
+    }
+
+    #[test]
+    fn a_lead_counts_for_less_as_the_scores_grow() {
         let chance = |ahead: f32, behind: f32| {
             win_chance(
                 6.0,
@@ -381,9 +421,8 @@ mod tests {
     #[test]
     fn minerals_left_count_between_two_terrans_from_eight_minutes() {
         let rich = Side {
-            race: RaceView::Terran,
-            score: 9000.0,
             minerals_left: 12_000.0,
+            ..side(RaceView::Terran, 9000.0)
         };
         let poor = Side {
             minerals_left: 4000.0,
@@ -400,9 +439,8 @@ mod tests {
         ));
         // Between any other races they count for nothing.
         let zerg = |minerals_left: f32| Side {
-            race: RaceView::Zerg,
-            score: 9000.0,
             minerals_left,
+            ..side(RaceView::Zerg, 9000.0)
         };
         let terran = side(RaceView::Terran, 9000.0);
         assert_eq!(

@@ -27,7 +27,7 @@ use overlay_ui::observer::{
     SelectionView, Significance, StatusColor, SubjectProgress, TeamCardPlayerView,
     TeamCardTotalsView, TeamCardView, TeamCardsView, TimelineEventKind, TimelineEventView,
     TimelineView, UnitResearchView, UnitStatusView, UnitUpgradeView, UpgradeEffect,
-    WeaponDamageView, team_name,
+    WeaponDamageView, advantage, team_name,
 };
 use overlay_ui::shell::PanelPrefs;
 use serde::{Deserialize, Serialize};
@@ -794,8 +794,6 @@ fn win_chance_view(knobs: &Knobs, game_secs: u64) -> GraphsView {
 /// says their armies and workers are worth; no value (NaN) before the matchup's reading begins, or
 /// while a race is still a random pick.
 fn fake_win_chance(knobs: &Knobs, t: f64) -> f32 {
-    use overlay_ui::observer::advantage;
-    let minutes = (t / 60.0) as f32;
     let side = |index: usize| {
         let race = knobs.race(index);
         let (minerals, gas) = army(index, t);
@@ -804,16 +802,15 @@ fn fake_win_chance(knobs: &Knobs, t: f64) -> f32 {
             RaceView::Zerg => 650.0,
             _ => 600.0,
         };
-        let owned = started_with + minerals as f32 + gas as f32 / 2.0 + 50.0 * workers as f32;
-        Some(advantage::Side {
+        advantage::Side {
             race,
-            score: advantage::score(race, owned, 0.0, 0, minutes)?,
+            owned: started_with + minerals as f32 + gas as f32 / 2.0 + 50.0 * workers as f32,
+            bank: 0.0,
+            tiles_seen: 0,
             minerals_left: 0.0,
-        })
+        }
     };
-    side(0)
-        .zip(side(1))
-        .and_then(|(first, second)| advantage::win_chance(minutes, first, second))
+    advantage::win_chance((t / 60.0) as f32, side(0), side(1))
         .map_or(f32::NAN, |chance| chance * 100.0)
 }
 
