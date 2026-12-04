@@ -791,14 +791,12 @@ fn win_chance_view(knobs: &Knobs, game_secs: u64) -> GraphsView {
 }
 
 /// The first player's chance of beating the second at `t`, in percent, from what the fake game
-/// says their armies and workers are worth; no value (NaN) before the reading begins, or while a
-/// race is still a random pick.
+/// says their armies and workers are worth; no value (NaN) before the matchup's reading begins, or
+/// while a race is still a random pick.
 fn fake_win_chance(knobs: &Knobs, t: f64) -> f32 {
     use overlay_ui::observer::advantage;
-    if t < f64::from(advantage::READ_FROM_SECS) {
-        return f32::NAN;
-    }
-    let score = |index: usize| {
+    let minutes = (t / 60.0) as f32;
+    let side = |index: usize| {
         let race = knobs.race(index);
         let (minerals, gas) = army(index, t);
         let (workers, _) = workers(index, t);
@@ -807,12 +805,16 @@ fn fake_win_chance(knobs: &Knobs, t: f64) -> f32 {
             _ => 600.0,
         };
         let owned = started_with + minerals as f32 + gas as f32 / 2.0 + 50.0 * workers as f32;
-        advantage::score(race, owned, 0.0, 0)
+        Some(advantage::Side {
+            race,
+            score: advantage::score(race, owned, 0.0, 0, minutes)?,
+            minerals_left: 0.0,
+        })
     };
-    let chance = score(0).zip(score(1)).and_then(|(first, second)| {
-        advantage::win_chance(knobs.race(0), first, knobs.race(1), second)
-    });
-    chance.map_or(f32::NAN, |chance| chance * 100.0)
+    side(0)
+        .zip(side(1))
+        .and_then(|(first, second)| advantage::win_chance(minutes, first, second))
+        .map_or(f32::NAN, |chance| chance * 100.0)
 }
 
 /// One line's samples, summed over the players it is a line for and evenly spaced over the whole

@@ -133,6 +133,9 @@ pub struct Sample {
     pub bank_gas: u32,
     /// How many tiles of the map they can see.
     pub tiles_seen: u32,
+    /// The minerals left in every field whose nearest working town hall is theirs and close enough
+    /// to mine it from (see [`minerals_left_by_player`]).
+    pub minerals_left: u32,
 }
 
 impl Sample {
@@ -400,8 +403,10 @@ impl GameStats {
             .get_or_insert_with(|| snapshot.research.clone());
         let mut players = player_samples(&snapshot, catalog);
         let owned = owned_by_player(&snapshot, research_at_start, &self.taken, catalog);
+        let minerals_left = minerals_left_by_player(&snapshot);
         for (player, sample) in players.iter_mut().enumerate() {
             (sample.owned_minerals, sample.owned_gas) = owned[player].whole();
+            sample.minerals_left = minerals_left[player];
             sample.tiles_seen = self
                 .vision
                 .as_ref()
@@ -685,8 +690,8 @@ impl<'a> StatsAsOf<'a> {
 
     /// Two players' chances of beating each other, in percent, read at the same moments
     /// [`series`](Self::series) reads one player's history at. No value (NaN, which the plot leaves
-    /// blank) before the reading begins (see [`advantage::READ_FROM_SECS`]), and wherever a race is
-    /// not yet known to read it by.
+    /// blank) before the matchup's reading begins (see [`advantage::win_chance`]), and wherever a
+    /// race is not yet known to read it by.
     pub fn win_chance_series(&self, players: [(u8, RaceView); 2], points: usize) -> [Vec<f32>; 2] {
         if players
             .iter()
@@ -725,29 +730,31 @@ fn thinned(rows: &[SampleRow], points: usize) -> impl Iterator<Item = usize> + u
 }
 
 /// The first of two players' chance of beating the second in `row`, in percent: no value (NaN)
-/// before the reading begins, and wherever either race is not yet known.
+/// before the matchup's reading begins, and wherever either race is not yet known.
 fn win_chance_at(
     row: &SampleRow,
     [(first, first_race), (second, second_race)]: [(u8, RaceView); 2],
 ) -> f32 {
-    if row.frame < advantage::READ_FROM_SECS * SAMPLE_INTERVAL_FRAMES {
-        return f32::NAN;
-    }
-    let score = |player: u8, race: RaceView| {
+    let minutes = advantage::minutes(row.frame);
+    let side = |player: u8, race: RaceView| {
         let sample = &row.players[player as usize];
         let value = |minerals: u32, gas: u32| minerals as f32 + gas as f32 / 2.0;
-        advantage::score(
+        let score = advantage::score(
             race,
             value(sample.owned_minerals, sample.owned_gas),
             value(sample.bank_minerals, sample.bank_gas),
             sample.tiles_seen,
-        )
-    };
-    score(first, first_race)
-        .zip(score(second, second_race))
-        .and_then(|(first_score, second_score)| {
-            advantage::win_chance(first_race, first_score, second_race, second_score)
+            minutes,
+        )?;
+        Some(advantage::Side {
+            race,
+            score,
+            minerals_left: sample.minerals_left as f32,
         })
+    };
+    side(first, first_race)
+        .zip(side(second, second_race))
+        .and_then(|(first, second)| advantage::win_chance(minutes, first, second))
         .map_or(f32::NAN, |chance| chance * 100.0)
 }
 
@@ -956,6 +963,41 @@ fn owned_by_player(
     owned
 }
 
+/// How far a mineral field can be from the town hall nearest it and still count as that hall's to
+/// mine, as a squared distance in pixels: eight tiles, to the nearest tenth of a tile (257.6
+/// pixels).
+const MINING_REACH_SQUARED: i32 = 66_357;
+
+/// What every player has left to mine: the minerals in every field whose nearest working town hall
+/// (landed, and finished or turning into the next tier up) is theirs and within
+/// [`MINING_REACH_SQUARED`]. A field nearest an opponent's hall is that opponent's, whoever else
+/// could reach it.
+fn minerals_left_by_player(snapshot: &GameSnapshot) -> [u32; MAX_PLAYERS] {
+    let halls: Vec<_> = snapshot
+        .depots
+        .iter()
+        .filter(|depot| depot.landed)
+        .collect();
+    let mut left = [0u32; MAX_PLAYERS];
+    for field in &snapshot.mineral_fields {
+        let nearest = halls
+            .iter()
+            .map(|hall| {
+                let dx = i32::from(hall.x) - i32::from(field.x);
+                let dy = i32::from(hall.y) - i32::from(field.y);
+                (dx * dx + dy * dy, hall.player)
+            })
+            .min_by_key(|&(distance, _)| distance);
+        if let Some((distance, player)) = nearest
+            && distance <= MINING_REACH_SQUARED
+            && let Some(total) = left.get_mut(player as usize)
+        {
+            *total = total.saturating_add(field.minerals);
+        }
+    }
+    left
+}
+
 /// What `player` has paid for research: every upgrade level and technology they have or have
 /// underway in `research` that they did not already have in `at_start`.
 fn research_spent(
@@ -1065,7 +1107,9 @@ mod tests {
     use bw_dat::unit;
     use overlay_ui::observer::FightDegree;
 
-    use super::snapshot::{BuildingSite, DepotSite, Morph, Queued, ResearchLevels, RosterUnit};
+    use super::snapshot::{
+        BuildingSite, DepotSite, MineralField, Morph, Queued, ResearchLevels, RosterUnit,
+    };
     use super::unit_value::tests::FakeUnits;
     use super::*;
 
@@ -1090,6 +1134,7 @@ mod tests {
             existing_units: vec![[0; MAX_PLAYERS]; UNIT_ID_COUNT as usize].into_boxed_slice(),
             research: ResearchLevels::new(),
             depots: Vec::new(),
+            mineral_fields: Vec::new(),
             buildings: Vec::new(),
             research_sites: Vec::new(),
             vision: None,
@@ -1784,7 +1829,7 @@ mod tests {
             snapshot.roster.sort_unstable_by_key(|unit| unit.unique_id);
             snapshot
         };
-        for frame in (0..=5 * MINUTE).step_by(SECOND as usize) {
+        for frame in (0..=6 * MINUTE).step_by(SECOND as usize) {
             stats.apply(game(frame), Resimulation::Identical, &units);
         }
         let players = [(0, RaceView::Terran), (1, RaceView::Terran)];
@@ -1807,6 +1852,41 @@ mod tests {
                 .series(0, GraphSeries::WinChance, 1000)
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn minerals_left_go_to_the_player_whose_working_town_hall_is_nearest() {
+        let field = |x: i16, y: i16| MineralField {
+            x,
+            y,
+            minerals: 1000,
+        };
+        let hall = |player: u8, (x, y): (i16, i16), landed: bool| DepotSite {
+            player,
+            landed,
+            ..depot(u32::from(player), unit::COMMAND_CENTER, (x, y))
+        };
+        let mut game = snapshot(10 * MINUTE);
+        game.depots = vec![
+            hall(0, (1000, 1000), true),
+            hall(1, (1400, 1000), true),
+            // Lifted off over player 0's mineral line, which it can't mine from in the air.
+            hall(1, (1000, 1100), false),
+        ];
+        game.mineral_fields = vec![
+            field(1100, 1000),
+            // Within reach of both, and nearer player 1's.
+            field(1250, 1000),
+            // 257 pixels from player 0's hall, under the lifted one.
+            field(1000, 1257),
+            // 258 pixels: out of reach.
+            field(1000, 1258),
+            // Nearest the lifted hall; the nearest landed one, player 0's, is out of reach.
+            field(700, 1300),
+        ];
+        let left = minerals_left_by_player(&game);
+        assert_eq!(left[..2], [2000, 1000]);
+        assert!(left[2..].iter().all(|&minerals| minerals == 0));
     }
 
     /// Player 0's army value in `snapshot`.

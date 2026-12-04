@@ -39,6 +39,8 @@ pub struct GameSnapshot {
     pub research: ResearchLevels,
     /// Every town hall that is finished or turning into the next one up.
     pub depots: Vec<DepotSite>,
+    /// Every mineral field on the map.
+    pub mineral_fields: Vec<MineralField>,
     /// Every other finished building.
     pub buildings: Vec<BuildingSite>,
     /// Every upgrade and technology being researched, and where.
@@ -170,6 +172,14 @@ pub struct DepotSite {
     pub landed: bool,
 }
 
+/// A mineral field, and what is left to mine in it.
+#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+pub struct MineralField {
+    pub x: i16,
+    pub y: i16,
+    pub minerals: u32,
+}
+
 /// A building standing on the map.
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
 pub struct BuildingSite {
@@ -208,15 +218,28 @@ pub unsafe fn read_snapshot(
 ) -> GameSnapshot {
     let mut players: [PlayerSnapshot; MAX_PLAYERS] = Default::default();
     let mut depots = Vec::new();
+    let mut mineral_fields = Vec::new();
     let mut buildings = Vec::new();
     let mut research_sites = Vec::new();
     for unit in active_units {
+        let id = unit.id();
+        let position = unit.position();
+        if matches!(
+            id,
+            bw_dat::unit::MINERAL_FIELD_1
+                | bw_dat::unit::MINERAL_FIELD_2
+                | bw_dat::unit::MINERAL_FIELD_3
+        ) {
+            mineral_fields.push(MineralField {
+                x: position.x,
+                y: position.y,
+                minerals: u32::from(unit.resource_amount()),
+            });
+        }
         let player = unit.player();
         if player as usize >= MAX_PLAYERS {
             continue;
         }
-        let id = unit.id();
-        let position = unit.position();
         if id.is_town_hall() && (unit.is_completed() || unit.is_morphing_building()) {
             depots.push(DepotSite {
                 player,
@@ -317,6 +340,7 @@ pub unsafe fn read_snapshot(
         existing_units,
         research: read_research(game),
         depots,
+        mineral_fields,
         buildings,
         research_sites,
         vision: tile_flags.map(MapVision::read),

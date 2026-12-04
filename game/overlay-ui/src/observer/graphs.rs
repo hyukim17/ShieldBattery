@@ -111,7 +111,7 @@ impl GraphSeries {
 
     /// What the plot says over a stretch of the game this series has no value for, where it has
     /// one: a chance of winning is not read in the opening, which nothing about the game says
-    /// enough about yet (see [`crate::observer::advantage::READ_FROM_SECS`]).
+    /// enough about yet (see [`crate::observer::advantage::win_chance`]).
     fn blank_label(self) -> Option<String> {
         match self {
             GraphSeries::WinChance => Some(tr!("observer.winChanceTooEarly", "Too early to call")),
