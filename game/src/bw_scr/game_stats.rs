@@ -887,10 +887,11 @@ fn player_samples(snapshot: &GameSnapshot, catalog: &impl UnitCatalog) -> [Sampl
             worker_kills: read.worker_kills,
             worker_losses: read.worker_losses,
             // Filled in by the caller, which has the research the game began with and the map's
-            // vision.
+            // vision, and works out every player's minerals left at once.
             owned_minerals: 0,
             owned_gas: 0,
             tiles_seen: 0,
+            minerals_left: 0,
         }
     })
 }
@@ -1861,17 +1862,17 @@ mod tests {
             y,
             minerals: 1000,
         };
-        let hall = |player: u8, (x, y): (i16, i16), landed: bool| DepotSite {
+        let hall = |unique_id: u32, player: u8, (x, y): (i16, i16), landed: bool| DepotSite {
             player,
             landed,
-            ..depot(u32::from(player), unit::COMMAND_CENTER, (x, y))
+            ..depot(unique_id, unit::COMMAND_CENTER, (x, y))
         };
         let mut game = snapshot(10 * MINUTE);
         game.depots = vec![
-            hall(0, (1000, 1000), true),
-            hall(1, (1400, 1000), true),
+            hall(1, 0, (1000, 1000), true),
+            hall(2, 1, (1400, 1000), true),
             // Lifted off over player 0's mineral line, which it can't mine from in the air.
-            hall(1, (1000, 1100), false),
+            hall(3, 1, (1000, 1100), false),
         ];
         game.mineral_fields = vec![
             field(1100, 1000),
@@ -1887,6 +1888,18 @@ mod tests {
         let left = minerals_left_by_player(&game);
         assert_eq!(left[..2], [2000, 1000]);
         assert!(left[2..].iter().all(|&minerals| minerals == 0));
+        // And each player's sample of that moment holds theirs.
+        let mut stats = GameStats::new();
+        stats.apply(game, Resimulation::Identical, &FakeUnits::standard());
+        let sampled = |player: u8| {
+            stats
+                .as_of(u32::MAX)
+                .latest(player)
+                .copied()
+                .expect("sampled")
+                .minerals_left
+        };
+        assert_eq!((sampled(0), sampled(1)), (2000, 1000));
     }
 
     /// Player 0's army value in `snapshot`.
