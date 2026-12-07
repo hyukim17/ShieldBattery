@@ -18,8 +18,8 @@ pub use buttons::{
     paint_kbd, plate_button, plate_button_aligned,
 };
 pub use charts::{
-    PlotResponse, Series, ValueAxis, line_plot, line_plot_clickable, progress_bar, share_bar,
-    sparkline, sparkline_to,
+    PlotResponse, Series, TimeAxis, ValueAxis, line_plot, line_plot_clickable, progress_bar,
+    share_bar, sparkline, sparkline_to,
 };
 pub use controls::{
     SWITCH_SIZE, ScrubTrack, TrackMarker, scrub_track, scrub_track_marked,
