@@ -12,6 +12,8 @@ pub trait UnitCatalog {
     /// price of the pair.
     fn mineral_cost(&self, id: UnitId) -> u32;
     fn gas_cost(&self, id: UnitId) -> u32;
+    /// The supply one `id` takes, in the halves the game counts in: one for a zergling.
+    fn supply_cost(&self, id: UnitId) -> u32;
 
     fn is_building(&self, id: UnitId) -> bool {
         self.flags(id) & 0x1 != 0
@@ -53,6 +55,10 @@ impl UnitCatalog for DatUnits {
 
     fn gas_cost(&self, id: UnitId) -> u32 {
         id.gas_cost()
+    }
+
+    fn supply_cost(&self, id: UnitId) -> u32 {
+        id.supply_cost()
     }
 }
 
@@ -280,44 +286,45 @@ pub mod tests {
     /// A units.dat made of only the entries a test names: `(flags, minerals, gas)` per kind, and
     /// nothing for everything else.
     #[derive(Default)]
-    pub struct FakeUnits(pub HashMap<UnitId, (u32, u32, u32)>);
+    /// Each kind's flags, mineral cost, gas cost and supply cost in halves.
+    pub struct FakeUnits(pub HashMap<UnitId, (u32, u32, u32, u32)>);
 
     impl FakeUnits {
-        /// The game's own prices for the kinds the tests here use.
+        /// The game's own prices and supply for the kinds the tests here use.
         pub fn standard() -> FakeUnits {
             let pair = 0x400;
             let building = 0x1;
             let worker = 0x8;
             let town_hall = 0x1000 | building;
             FakeUnits(HashMap::from([
-                (unit::MARINE, (0, 50, 0)),
-                (unit::SCV, (worker, 50, 0)),
-                (unit::DRONE, (worker, 50, 0)),
-                (unit::ZERGLING, (pair, 50, 0)),
-                (unit::SCOURGE, (pair, 25, 75)),
-                (unit::HYDRALISK, (0, 75, 25)),
-                (unit::LURKER, (0, 50, 100)),
-                (unit::MUTALISK, (0, 100, 100)),
-                (unit::OVERLORD, (0, 100, 0)),
-                (unit::GUARDIAN, (0, 50, 100)),
-                (unit::DEVOURER, (0, 150, 50)),
-                (unit::HIGH_TEMPLAR, (0, 50, 150)),
-                (unit::DARK_TEMPLAR, (0, 125, 100)),
-                (unit::ARCHON, (0, 0, 0)),
-                (unit::DARK_ARCHON, (0, 0, 0)),
-                (unit::COMMAND_CENTER, (town_hall, 400, 0)),
-                (unit::HATCHERY, (town_hall, 300, 0)),
-                (unit::LAIR, (town_hall, 150, 100)),
-                (unit::HIVE, (town_hall, 200, 150)),
-                (unit::BARRACKS, (building, 150, 0)),
-                (unit::SPIRE, (building, 200, 150)),
-                (unit::GREATER_SPIRE, (building, 100, 150)),
-                (unit::SPAWNING_POOL, (building, 200, 0)),
-                (unit::NYDUS_CANAL, (building, 150, 0)),
-                (unit::CREEP_COLONY, (building, 75, 0)),
-                (unit::SUNKEN_COLONY, (building, 50, 0)),
-                (unit::EGG, (0, 1, 1)),
-                (unit::LARVA, (0, 1, 1)),
+                (unit::MARINE, (0, 50, 0, 2)),
+                (unit::SCV, (worker, 50, 0, 2)),
+                (unit::DRONE, (worker, 50, 0, 2)),
+                (unit::ZERGLING, (pair, 50, 0, 1)),
+                (unit::SCOURGE, (pair, 25, 75, 1)),
+                (unit::HYDRALISK, (0, 75, 25, 2)),
+                (unit::LURKER, (0, 50, 100, 4)),
+                (unit::MUTALISK, (0, 100, 100, 4)),
+                (unit::OVERLORD, (0, 100, 0, 0)),
+                (unit::GUARDIAN, (0, 50, 100, 4)),
+                (unit::DEVOURER, (0, 150, 50, 4)),
+                (unit::HIGH_TEMPLAR, (0, 50, 150, 4)),
+                (unit::DARK_TEMPLAR, (0, 125, 100, 4)),
+                (unit::ARCHON, (0, 0, 0, 8)),
+                (unit::DARK_ARCHON, (0, 0, 0, 8)),
+                (unit::COMMAND_CENTER, (town_hall, 400, 0, 0)),
+                (unit::HATCHERY, (town_hall, 300, 0, 0)),
+                (unit::LAIR, (town_hall, 150, 100, 0)),
+                (unit::HIVE, (town_hall, 200, 150, 0)),
+                (unit::BARRACKS, (building, 150, 0, 0)),
+                (unit::SPIRE, (building, 200, 150, 0)),
+                (unit::GREATER_SPIRE, (building, 100, 150, 0)),
+                (unit::SPAWNING_POOL, (building, 200, 0, 0)),
+                (unit::NYDUS_CANAL, (building, 150, 0, 0)),
+                (unit::CREEP_COLONY, (building, 75, 0, 0)),
+                (unit::SUNKEN_COLONY, (building, 50, 0, 0)),
+                (unit::EGG, (0, 1, 1, 0)),
+                (unit::LARVA, (0, 1, 1, 0)),
             ]))
         }
     }
@@ -347,6 +354,10 @@ pub mod tests {
         fn gas_cost(&self, id: UnitId) -> u32 {
             self.0.get(&id).map_or(0, |entry| entry.2)
         }
+
+        fn supply_cost(&self, id: UnitId) -> u32 {
+            self.0.get(&id).map_or(0, |entry| entry.3)
+        }
     }
 
     fn whole(id: UnitId) -> (u32, u32) {
@@ -368,7 +379,7 @@ pub mod tests {
             }
         );
         let mut flagged = FakeUnits::standard();
-        flagged.0.insert(unit::MARINE, (0x400, 50, 0));
+        flagged.0.insert(unit::MARINE, (0x400, 50, 0, 2));
         assert_eq!(invested_cost(&flagged, unit::MARINE).whole(), (25, 0));
     }
 

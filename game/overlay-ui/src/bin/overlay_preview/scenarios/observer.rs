@@ -810,7 +810,7 @@ fn fake_win_chance(knobs: &Knobs, t: f64) -> f32 {
             tiles_seen: 0,
             minerals_left: 0.0,
             workers,
-            supply_used: supply(knobs, index, t).0,
+            army_supply: supply(knobs, index, t).0.saturating_sub(workers) as f32,
         }
     };
     advantage::win_chance((t / 60.0) as f32, side(0), side(1))

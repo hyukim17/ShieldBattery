@@ -116,6 +116,9 @@ pub struct Sample {
     pub idle_workers: u32,
     /// Supply in the units the game shows, not the halved ones it counts in.
     pub supply_used: u32,
+    /// The supply their finished units that are not workers take, in the halves the game counts
+    /// in.
+    pub army_supply_halves: u32,
     pub units_killed: u32,
     pub units_lost: u32,
     /// What everything they have killed was worth, by the game's own destroy scores.
@@ -812,7 +815,7 @@ fn win_chance_at(
             tiles_seen: sample.tiles_seen,
             minerals_left: sample.minerals_left as f32,
             workers: sample.workers,
-            supply_used: sample.supply_used,
+            army_supply: sample.army_supply_halves as f32 / 2.0,
         }
     };
     advantage::win_chance(
@@ -914,6 +917,7 @@ fn standing(row: &SampleRow, snapshot: &GameSnapshot) -> engagements::Standing {
 /// Every player's sample out of one snapshot.
 fn player_samples(snapshot: &GameSnapshot, catalog: &impl UnitCatalog) -> [Sample; MAX_PLAYERS] {
     let mut workers = [0u32; MAX_PLAYERS];
+    let mut army_supply_halves = [0u32; MAX_PLAYERS];
     let mut army = [HalfCost::default(); MAX_PLAYERS];
     for (id, counts) in snapshot.completed_units.iter().enumerate() {
         let unit_id = UnitId(id as u16);
@@ -921,7 +925,13 @@ fn player_samples(snapshot: &GameSnapshot, catalog: &impl UnitCatalog) -> [Sampl
             for (workers, &count) in workers.iter_mut().zip(counts) {
                 *workers = workers.saturating_add(count);
             }
-        } else if counts_as_army(catalog, unit_id) {
+            continue;
+        }
+        let supply = catalog.supply_cost(unit_id);
+        for (halves, &count) in army_supply_halves.iter_mut().zip(counts) {
+            *halves = halves.saturating_add(supply.saturating_mul(count));
+        }
+        if counts_as_army(catalog, unit_id) {
             let counts = match counted_from_creation(unit_id) {
                 true => snapshot.existing_units.get(id).unwrap_or(counts),
                 false => counts,
@@ -946,6 +956,7 @@ fn player_samples(snapshot: &GameSnapshot, catalog: &impl UnitCatalog) -> [Sampl
             workers: workers[player],
             idle_workers: read.idle_workers.min(workers[player]),
             supply_used: read.supply_used,
+            army_supply_halves: army_supply_halves[player],
             units_killed: read.units_killed,
             units_lost: read.units_lost,
             kills_score: read.kills_score,
@@ -2110,10 +2121,11 @@ mod tests {
     }
 
     #[test]
-    fn a_terran_with_more_army_supply_on_the_same_score_is_ahead_of_another() {
+    fn a_terran_with_more_finished_army_supply_on_the_same_score_is_ahead_of_another() {
         let units = FakeUnits::standard();
         let mut stats = GameStats::new();
-        // Two terrans alike in what they own, player 0 using more supply for it.
+        // Two terrans alike in what they own and the supply they use, each with four Marines:
+        // player 0's finished, player 1's still in training, which are not army yet.
         let game = |frame: u32| {
             let mut snapshot = snapshot(frame);
             for player in 0..2u8 {
@@ -2129,9 +2141,21 @@ mod tests {
                         .roster
                         .push(standing(base + 10 + worker, player, unit::SCV));
                 }
+                for marine in 0..4 {
+                    snapshot.roster.push(RosterUnit {
+                        completed: player == 0,
+                        ..standing(base + 20 + marine, player, unit::MARINE)
+                    });
+                }
+                snapshot.players[usize::from(player)].supply_used = 8;
             }
-            snapshot.players[0].supply_used = 12;
-            snapshot.players[1].supply_used = 6;
+            let (scv, marine) = (unit::SCV.0 as usize, unit::MARINE.0 as usize);
+            for player in 0..2 {
+                snapshot.completed_units[scv][player] = 4;
+                snapshot.existing_units[scv][player] = 4;
+                snapshot.existing_units[marine][player] = 4;
+            }
+            snapshot.completed_units[marine][0] = 4;
             snapshot.roster.sort_unstable_by_key(|unit| unit.unique_id);
             snapshot
         };

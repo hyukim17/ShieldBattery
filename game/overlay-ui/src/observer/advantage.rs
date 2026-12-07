@@ -15,16 +15,17 @@
 //! turns into a chance by a logistic curve whose steepness and offset are the matchup's own and
 //! move with the game's clock. A lead decides less late than early, and which race needs to be
 //! ahead to be even shifts as a game goes on: with the workers and armies a game usually has by
-//! then, a zerg facing a terran needs a lead through ten minutes and can afford to trail past
-//! thirteen. Between two terrans, what each has left to mine at its own town halls counts as well,
+//! then, a zerg facing a terran needs a lead until thirteen minutes and can afford to trail
+//! after. Between two terrans, what each has left to mine at its own town halls counts as well,
 //! from eight minutes on, which their scores alone miss.
 //!
-//! What a side's money became counts beyond what it cost. Between two players of one race, the one
-//! with more army supply on the same score is ahead: between zergs and between protoss more so as
-//! the game goes on, between terrans most around eight minutes. Between two
-//! races, each side's workers and army supply carry weights of their own: against a zerg, a terran
-//! whose same score is more army is the better placed, and from eight minutes on one whose score is
-//! more workers the worse.
+//! What a side's money became counts beyond what it cost, counting only finished units: a unit
+//! still being made is in a score at its cost, but not yet among a side's workers or its army.
+//! Between two players of one race, the one with more army supply on the same score is ahead:
+//! between zergs and between protoss more so as the game goes on, between terrans most around eight
+//! minutes. Between two races, each side's workers and army supply carry weights of their own:
+//! against a zerg, a terran whose same score is more army is the better placed, and from eight
+//! minutes on one whose score is more workers the worse.
 //!
 //! Every constant here is a logistic fit of who won against these readings, taken from
 //! ShieldBattery's one-on-one games at every minute from two to twenty. Nothing here holds for a
@@ -111,76 +112,76 @@ const fn curve(
 
 const ZERG_TERRAN: MatchupCurve = curve(
     [
-        0.284, 1.037, 1.660, 1.832, 1.718, 2.039, 1.739, 1.526, 1.506, 1.508,
+        0.282, 1.078, 1.721, 1.879, 1.772, 1.989, 1.709, 1.524, 1.516, 1.547,
     ],
     [
-        0.448, 0.680, 0.846, 0.809, 0.315, -0.705, -0.951, -1.417, -0.775, -0.260,
+        0.387, 0.607, 0.729, 0.652, 0.232, -0.750, -1.017, -1.428, -0.783, -0.271,
     ],
     Counts::EachSide {
-        first_workers: [0.0090, 0.0142, 0.0076, 0.0068],
-        second_workers: [0.0579, -0.0182, -0.0387, -0.0291],
-        first_army: [0.0463, -0.0058, 0.0002, -0.0108],
-        second_army: [0.0733, 0.0310, 0.0120, 0.0068],
+        first_workers: [-0.0030, 0.0191, 0.0076, 0.0053],
+        second_workers: [0.0458, -0.0123, -0.0388, -0.0301],
+        first_army: [0.0427, 0.0005, 0.0006, -0.0138],
+        second_army: [0.0614, 0.0363, 0.0134, 0.0064],
     },
 );
 
 const ZERG_PROTOSS: MatchupCurve = curve(
     [
-        0.684, 1.235, 1.757, 2.000, 1.914, 2.176, 1.973, 1.623, 1.667, 1.499,
+        0.639, 1.257, 1.839, 2.100, 1.996, 2.193, 1.976, 1.585, 1.646, 1.508,
     ],
     [
-        0.574, 0.674, 0.987, 1.148, 1.201, 1.385, 1.197, 0.433, 1.171, 1.632,
+        0.581, 0.749, 1.042, 1.266, 1.316, 1.384, 1.151, 0.385, 1.132, 1.621,
     ],
     Counts::EachSide {
-        first_workers: [0.0327, -0.0024, 0.0091, -0.0254],
-        second_workers: [0.0757, -0.0039, -0.0105, -0.0254],
-        first_army: [0.1039, -0.0007, -0.0052, -0.0025],
-        second_army: [0.0107, 0.0281, 0.0086, 0.0103],
+        first_workers: [0.0117, -0.0041, 0.0104, -0.0273],
+        second_workers: [0.0593, -0.0040, -0.0081, -0.0247],
+        first_army: [0.0940, 0.0001, -0.0025, -0.0026],
+        second_army: [-0.0001, 0.0321, 0.0112, 0.0100],
     },
 );
 
 const PROTOSS_TERRAN: MatchupCurve = curve(
     [
-        0.872, 1.274, 1.722, 1.772, 1.790, 1.652, 1.731, 1.902, 1.701, 1.492,
+        0.896, 1.335, 1.769, 1.862, 1.878, 1.678, 1.756, 1.917, 1.706, 1.488,
     ],
     [
-        -0.048, -0.009, -0.116, -0.183, -0.321, -0.995, -1.098, -1.184, -1.122, -1.096,
+        -0.119, -0.141, -0.258, -0.368, -0.459, -0.975, -1.112, -1.223, -1.137, -1.074,
     ],
     Counts::EachSide {
-        first_workers: [0.0179, 0.0235, -0.0264, -0.0064],
-        second_workers: [0.0331, 0.0193, -0.0304, -0.0093],
-        first_army: [0.0209, 0.0127, 0.0032, 0.0128],
-        second_army: [0.0820, 0.0198, 0.0084, 0.0135],
+        first_workers: [0.0050, 0.0216, -0.0263, -0.0044],
+        second_workers: [0.0164, 0.0182, -0.0313, -0.0071],
+        first_army: [0.0105, 0.0138, 0.0029, 0.0140],
+        second_army: [0.0714, 0.0208, 0.0091, 0.0141],
     },
 );
 
 const TERRAN_TERRAN: MatchupCurve = MatchupCurve {
     // A terran mirror's fourth minute sorts winners from losers worse than any other matchup's.
     reads_from: 5.0,
-    minerals_left: 0.103,
+    minerals_left: 0.104,
     ..curve(
         [
-            1.032, 1.757, 1.705, 2.265, 2.088, 1.656, 1.478, 1.405, 1.280, 1.265,
+            1.026, 1.764, 1.707, 2.279, 2.102, 1.684, 1.489, 1.371, 1.235, 1.220,
         ],
         EVEN,
-        Counts::ArmyGap([0.0476, 0.5645, 0.2003, 0.0877]),
+        Counts::ArmyGap([0.0345, 0.4602, 0.2923, 0.2271]),
     )
 };
 
 const PROTOSS_PROTOSS: MatchupCurve = curve(
     [
-        1.000, 1.410, 1.987, 1.950, 2.037, 1.828, 1.748, 1.677, 1.603, 1.706,
+        1.092, 1.449, 2.018, 1.966, 2.046, 1.850, 1.778, 1.696, 1.637, 1.762,
     ],
     EVEN,
-    Counts::ArmyGap([0.1723, 0.5390, 0.7822, 1.1724]),
+    Counts::ArmyGap([0.1071, 0.4772, 0.7039, 0.9263]),
 );
 
 const ZERG_ZERG: MatchupCurve = curve(
     [
-        0.415, 1.107, 2.075, 1.985, 2.304, 2.102, 1.743, 1.561, 1.425, 0.878,
+        0.342, 1.139, 2.106, 1.984, 2.361, 2.156, 1.794, 1.617, 1.474, 0.934,
     ],
     EVEN,
-    Counts::ArmyGap([0.2304, 0.7044, 1.1230, 1.5790]),
+    Counts::ArmyGap([0.1833, 0.5735, 1.0711, 1.3757]),
 );
 
 /// How many minutes of game time `frame` is into a game, at the fastest speed, which
@@ -235,17 +236,12 @@ pub struct Side {
     pub minerals_left: f32,
     /// How many finished workers they own.
     pub workers: u32,
-    /// The supply they use, in the whole supply the game shows, rounded up: every unit's, finished
-    /// or being made.
-    pub supply_used: u32,
+    /// The supply of their finished units that are not workers, in the supply the game shows: half
+    /// for a zergling.
+    pub army_supply: f32,
 }
 
 impl Side {
-    /// The supply in everything that is not a worker: their army, and whatever they are making.
-    fn army_supply(&self) -> f32 {
-        self.supply_used.saturating_sub(self.workers) as f32
-    }
-
     /// Their score `minutes` into the game. `None` for a race not yet known, whose starting units
     /// are not either.
     fn score(&self, minutes: f32) -> Option<f32> {
@@ -300,7 +296,7 @@ impl Counts {
             |weights: &[f32; COUNT_MINUTES.len()]| at_minutes(&COUNT_MINUTES, weights, minutes);
         match self {
             Counts::ArmyGap(weights) => {
-                at(weights) * scaled_gap(player.army_supply(), opponent.army_supply())
+                at(weights) * scaled_gap(player.army_supply, opponent.army_supply)
             }
             Counts::EachSide {
                 first_workers,
@@ -314,8 +310,8 @@ impl Counts {
                 };
                 way * (at(first_workers) * first.workers as f32
                     - at(second_workers) * second.workers as f32
-                    + at(first_army) * first.army_supply()
-                    - at(second_army) * second.army_supply())
+                    + at(first_army) * first.army_supply
+                    - at(second_army) * second.army_supply)
             }
         }
     }
@@ -367,15 +363,15 @@ mod tests {
             tiles_seen: 0,
             minerals_left: 0.0,
             workers: 0,
-            supply_used: 0,
+            army_supply: 0.0,
         }
     }
 
     /// `side`, with `workers` workers and `army` supply in everything else.
-    fn side_with(race: RaceView, score: f32, workers: u32, army: u32) -> Side {
+    fn side_with(race: RaceView, score: f32, workers: u32, army: f32) -> Side {
         Side {
             workers,
-            supply_used: workers + army,
+            army_supply: army,
             ..side(race, score)
         }
     }
@@ -394,7 +390,7 @@ mod tests {
             tiles_seen,
             minerals_left: 0.0,
             workers: 4,
-            supply_used: 4,
+            army_supply: 0.0,
         };
         // A terran who has mined nothing and built nothing, on the 50 they began with and seeing 400
         // tiles: half of a bank they were given counts against them, and their sight for them.
@@ -462,11 +458,11 @@ mod tests {
                 for minutes in [5.5, 9.0, 14.0, 30.0] {
                     let player = Side {
                         minerals_left: 4000.0,
-                        ..side_with(race, 5200.0, 31, 40)
+                        ..side_with(race, 5200.0, 31, 40.0)
                     };
                     let other = Side {
                         minerals_left: 9000.0,
-                        ..side_with(opponent, 4700.0, 44, 26)
+                        ..side_with(opponent, 4700.0, 44, 26.5)
                     };
                     let one = win_chance(minutes, player, other).unwrap();
                     let two = win_chance(minutes, other, player).unwrap();
@@ -485,13 +481,13 @@ mod tests {
         // minutes and at sixteen.
         let six = win_chance(
             6.0,
-            side_with(RaceView::Zerg, 4500.0, 21, 13),
-            side_with(RaceView::Terran, 4500.0, 29, 12),
+            side_with(RaceView::Zerg, 4500.0, 21, 8.0),
+            side_with(RaceView::Terran, 4500.0, 28, 10.0),
         );
         let sixteen = win_chance(
             16.0,
-            side_with(RaceView::Zerg, 12_000.0, 43, 57),
-            side_with(RaceView::Terran, 12_000.0, 50, 70),
+            side_with(RaceView::Zerg, 12_000.0, 43, 48.0),
+            side_with(RaceView::Terran, 12_000.0, 49, 63.0),
         );
         assert!(six.unwrap() < 0.5, "{six:?}");
         assert!(sixteen.unwrap() > 0.5, "{sixteen:?}");
@@ -510,12 +506,12 @@ mod tests {
         };
         // Thirteen minutes is one of the curve's minutes and one of the counts', third of four.
         let (zerg, terran) = (
-            side_with(RaceView::Zerg, 9000.0, 38, 45),
-            side_with(RaceView::Terran, 9000.0, 46, 54),
+            side_with(RaceView::Zerg, 9000.0, 38, 37.5),
+            side_with(RaceView::Terran, 9000.0, 45, 47.5),
         );
-        let log_odds = ZERG_TERRAN.offset[7] + first_workers[2] * 38.0 - second_workers[2] * 46.0
-            + first_army[2] * 45.0
-            - second_army[2] * 54.0;
+        let log_odds = ZERG_TERRAN.offset[7] + first_workers[2] * 38.0 - second_workers[2] * 45.0
+            + first_army[2] * 37.5
+            - second_army[2] * 47.5;
         let chance = win_chance(13.0, zerg, terran).unwrap();
         let expected = 1.0 / (1.0 + (-log_odds).exp());
         assert!(close(chance, expected), "{chance} against {expected}");
@@ -530,8 +526,8 @@ mod tests {
     #[test]
     fn in_a_mirror_more_army_supply_on_the_same_score_is_ahead() {
         let chance = |race: RaceView, minutes: f32| {
-            let armed = side_with(race, 6000.0, 30, 40);
-            let droned = side_with(race, 6000.0, 40, 30);
+            let armed = side_with(race, 6000.0, 30, 40.0);
+            let droned = side_with(race, 6000.0, 40, 30.0);
             win_chance(minutes, armed, droned).unwrap()
         };
         for race in RACES {
@@ -546,17 +542,6 @@ mod tests {
         }
         let terran = |minutes: f32| chance(RaceView::Terran, minutes);
         assert!(terran(8.0) > terran(5.0) && terran(8.0) > terran(15.0));
-    }
-
-    #[test]
-    fn a_sides_army_supply_is_what_its_workers_do_not_use() {
-        let side = side_with(RaceView::Zerg, 0.0, 30, 12);
-        assert_eq!(side.army_supply(), 12.0);
-        let all_workers = Side {
-            supply_used: 20,
-            ..side_with(RaceView::Zerg, 0.0, 24, 0)
-        };
-        assert_eq!(all_workers.army_supply(), 0.0);
     }
 
     #[test]
