@@ -811,6 +811,8 @@ fn win_chance_at(
             bank: value(sample.bank_minerals, sample.bank_gas),
             tiles_seen: sample.tiles_seen,
             minerals_left: sample.minerals_left as f32,
+            workers: sample.workers,
+            supply_used: sample.supply_used,
         }
     };
     advantage::win_chance(
@@ -2105,6 +2107,54 @@ mod tests {
             }
         }
         assert!(*richer.last().unwrap() > 55.0, "{richer:?}");
+    }
+
+    #[test]
+    fn a_terran_with_more_army_supply_on_the_same_score_is_ahead_of_another() {
+        let units = FakeUnits::standard();
+        let mut stats = GameStats::new();
+        // Two terrans alike in what they own, player 0 using more supply for it.
+        let game = |frame: u32| {
+            let mut snapshot = snapshot(frame);
+            for player in 0..2u8 {
+                let base = u32::from(player) * 100;
+                snapshot
+                    .roster
+                    .push(standing(base, player, unit::COMMAND_CENTER));
+                snapshot
+                    .roster
+                    .push(standing(base + 1, player, unit::BARRACKS));
+                for worker in 0..4 {
+                    snapshot
+                        .roster
+                        .push(standing(base + 10 + worker, player, unit::SCV));
+                }
+            }
+            snapshot.players[0].supply_used = 12;
+            snapshot.players[1].supply_used = 6;
+            snapshot.roster.sort_unstable_by_key(|unit| unit.unique_id);
+            snapshot
+        };
+        let last = 6 * MINUTE;
+        for frame in (0..=last).step_by(SECOND as usize) {
+            stats.apply(game(frame), Resimulation::Identical, &units);
+        }
+        let players = [(0, RaceView::Terran), (1, RaceView::Terran)];
+        let rows = (last / SECOND + 1) as usize;
+        let [armed, other] = stats.as_of(u32::MAX).win_chance_series(players, rows);
+        assert_eq!(armed.len(), rows);
+        // One point a sample, so point `i` is frame `i * SECOND`.
+        let minutes = |point: usize| advantage::minutes(point as u32 * SECOND);
+        for (point, (&one, &two)) in armed.iter().zip(&other).enumerate() {
+            if minutes(point) < 5.0 {
+                assert!(one.is_nan(), "at {} minutes", minutes(point));
+            } else {
+                assert!(
+                    one > 50.0 && (one + two - 100.0).abs() < 1e-3,
+                    "{one} + {two}"
+                );
+            }
+        }
     }
 
     /// Player 0's army value in `snapshot`.
