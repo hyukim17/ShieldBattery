@@ -28,8 +28,13 @@
 //! after eight minutes one whose score is more workers the worse.
 //!
 //! Every constant here is a logistic fit of who won against these readings, taken from
-//! ShieldBattery's one-on-one games at every minute from two to twenty. Nothing here holds for a
-//! game with more than two players, which is why only a one-on-one is read at all.
+//! ShieldBattery's one-on-one games at every minute from two to twenty. A chance assumes good play,
+//! the way a position is judged on the moves a strong player would make: each curve's steepness and
+//! offset are fitted as moving with the two players' rating and read as for two players rated 1830,
+//! the average of games between players rated 1750 or more, who turn a lead into a win more surely
+//! than most. A steepness or offset that would change sign on the way to that rating stops at zero,
+//! and the weights of workers, army and minerals left are the same at every rating. Nothing here
+//! holds for a game with more than two players, which is why only a one-on-one is read at all.
 
 use crate::observer::RaceView;
 use crate::playback_controls::{FASTEST_SPEED_INDEX, FRAME_DELAY_MS};
@@ -111,55 +116,55 @@ const fn curve(
 }
 
 const ZERG_TERRAN: MatchupCurve = MatchupCurve {
-    minerals_left: 0.00257,
+    minerals_left: 0.00242,
     ..curve(
         [
-            0.0263, 0.1379, 0.2047, 0.2108, 0.1797, 0.1697, 0.1460, 0.1282, 0.1060, 0.0882,
+            0.0000, 0.1091, 0.1934, 0.2288, 0.1789, 0.1968, 0.1797, 0.1634, 0.1532, 0.1475,
         ],
         [
-            0.512, 0.698, 0.821, 0.835, 0.525, -0.048, -0.573, -1.472, -0.789, -0.203,
+            0.484, 0.567, 0.691, 0.878, 0.516, 0.221, -0.714, -1.670, -0.644, 0.199,
         ],
         Counts::EachSide {
-            first_workers: [-0.0019, 0.0151, 0.0044, 0.0109],
-            second_workers: [0.0514, 0.0001, -0.0358, -0.0102],
-            first_army: [0.0443, -0.0058, -0.0015, 0.0059],
-            second_army: [0.0573, 0.0349, 0.0070, 0.0124],
+            first_workers: [-0.0061, 0.0065, 0.0082, 0.0139],
+            second_workers: [0.0474, -0.0007, -0.0343, -0.0131],
+            first_army: [0.0379, -0.0090, -0.0026, 0.0026],
+            second_army: [0.0578, 0.0325, 0.0067, 0.0123],
         },
     )
 };
 
 const ZERG_PROTOSS: MatchupCurve = MatchupCurve {
-    minerals_left: 0.00400,
+    minerals_left: 0.00418,
     ..curve(
         [
-            0.0956, 0.1604, 0.2383, 0.2290, 0.1980, 0.1921, 0.1545, 0.1276, 0.1138, 0.1007,
+            0.0078, 0.1087, 0.2222, 0.2383, 0.2093, 0.2129, 0.1696, 0.1478, 0.1361, 0.1219,
         ],
         [
-            0.469, 0.613, 0.886, 1.010, 0.981, 0.930, 0.485, 0.315, 0.699, 0.479,
+            0.686, 0.859, 1.284, 1.515, 1.463, 1.205, 0.402, -0.018, 0.750, 0.766,
         ],
         Counts::EachSide {
-            first_workers: [0.0185, 0.0088, 0.0012, -0.0105],
-            second_workers: [0.0544, -0.0004, -0.0130, -0.0193],
-            first_army: [0.0879, -0.0001, 0.0006, 0.0054],
-            second_army: [-0.0073, 0.0212, 0.0147, 0.0122],
+            first_workers: [0.0221, 0.0094, 0.0029, -0.0157],
+            second_workers: [0.0658, -0.0004, -0.0146, -0.0218],
+            first_army: [0.0798, -0.0051, -0.0013, 0.0034],
+            second_army: [-0.0058, 0.0193, 0.0133, 0.0116],
         },
     )
 };
 
 const PROTOSS_TERRAN: MatchupCurve = MatchupCurve {
-    minerals_left: 0.00273,
+    minerals_left: 0.00293,
     ..curve(
         [
-            0.1330, 0.1680, 0.2127, 0.1981, 0.1846, 0.1650, 0.1466, 0.1304, 0.1156, 0.1067,
+            0.0877, 0.1167, 0.2119, 0.1935, 0.1893, 0.1963, 0.1721, 0.1509, 0.1321, 0.1297,
         ],
         [
-            -0.136, -0.166, -0.332, -0.428, -0.496, -1.001, -1.060, -0.909, -0.810, -0.787,
+            -0.266, -0.266, -0.507, -0.642, -0.764, -1.537, -1.722, -1.729, -1.416, -1.305,
         ],
         Counts::EachSide {
-            first_workers: [0.0157, 0.0124, -0.0203, -0.0142],
-            second_workers: [0.0263, 0.0096, -0.0185, -0.0097],
-            first_army: [0.0209, 0.0112, 0.0057, 0.0123],
-            second_army: [0.0721, 0.0203, 0.0113, 0.0129],
+            first_workers: [0.0132, 0.0147, -0.0178, -0.0157],
+            second_workers: [0.0205, 0.0073, -0.0202, -0.0092],
+            first_army: [0.0174, 0.0070, 0.0044, 0.0124],
+            second_army: [0.0646, 0.0190, 0.0096, 0.0129],
         },
     )
 };
@@ -167,30 +172,30 @@ const PROTOSS_TERRAN: MatchupCurve = MatchupCurve {
 const TERRAN_TERRAN: MatchupCurve = MatchupCurve {
     // A terran mirror's fourth minute sorts winners from losers worse than any other matchup's.
     reads_from: 5.0,
-    minerals_left: 0.00622,
+    minerals_left: 0.00610,
     ..curve(
         [
-            0.1258, 0.2209, 0.1940, 0.2330, 0.2086, 0.1552, 0.1276, 0.1151, 0.0957, 0.0856,
+            0.0062, 0.1387, 0.1547, 0.2265, 0.2163, 0.1856, 0.1388, 0.1432, 0.1129, 0.1048,
         ],
         EVEN,
-        Counts::ArmyGap([0.0186, 0.1745, 0.0599, 0.1145]),
+        Counts::ArmyGap([0.0074, 0.1875, 0.0443, 0.1163]),
     )
 };
 
 const PROTOSS_PROTOSS: MatchupCurve = curve(
     [
-        0.1743, 0.1864, 0.2179, 0.2083, 0.2004, 0.1742, 0.1537, 0.1241, 0.1111, 0.1055,
+        0.0908, 0.1034, 0.1736, 0.1799, 0.2106, 0.2014, 0.1761, 0.1626, 0.1472, 0.2117,
     ],
     EVEN,
-    Counts::ArmyGap([0.0925, 0.1723, 0.2726, 0.2857]),
+    Counts::ArmyGap([0.1162, 0.1839, 0.2593, 0.2649]),
 );
 
 const ZERG_ZERG: MatchupCurve = curve(
     [
-        0.0640, 0.1435, 0.2649, 0.2504, 0.2653, 0.2295, 0.1807, 0.1420, 0.1151, 0.0957,
+        0.0000, 0.1474, 0.2665, 0.2899, 0.3377, 0.2914, 0.2295, 0.1916, 0.1266, 0.1862,
     ],
     EVEN,
-    Counts::ArmyGap([0.1415, 0.2346, 0.3021, 0.1982]),
+    Counts::ArmyGap([0.1477, 0.2266, 0.2545, 0.1430]),
 );
 
 /// How many minutes of game time `frame` is into a game, at the fastest speed, which
