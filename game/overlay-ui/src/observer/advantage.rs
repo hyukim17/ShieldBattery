@@ -9,23 +9,23 @@
 //! cannot spend; sight is worth something of its own, because a player who sees the map can act on
 //! it before the other side knows there is anything to act on.
 //!
-//! Two scores become a chance of winning through the gap between them, scaled by the three-quarter
-//! power of their sum: a lead of a few hundred minerals decides an opening and is a rounding error
+//! Two scores become a chance of winning through the gap between them, scaled by the square root
+//! of their sum: a lead of a few hundred minerals goes a long way in an opening and a short way
 //! twenty minutes in, and scaling by the sum itself would undo too much of that. The scaled gap
 //! turns into a chance by a logistic curve whose steepness and offset are the matchup's own and
 //! move with the game's clock. A lead decides less late than early, and which race needs to be
 //! ahead to be even shifts as a game goes on: with the workers and armies a game usually has by
-//! then, a zerg facing a terran needs a lead until thirteen minutes and can afford to trail
-//! after. Between two terrans, what each has left to mine at its own town halls counts as well,
-//! from eight minutes on, which their scores alone miss.
+//! then, a zerg facing a terran needs a lead until nearly fourteen minutes and can afford to trail
+//! after. In every matchup but a zerg or a protoss mirror, what each side has left to mine at its
+//! own town halls counts as well, from eight minutes on, which their scores alone miss.
 //!
 //! What a side's money became counts beyond what it cost, counting only finished units: a unit
 //! still being made is in a score at its cost, but not yet among a side's workers or its army.
 //! Between two players of one race, the one with more army supply on the same score is ahead:
-//! between zergs and between protoss more so as the game goes on, between terrans most around eight
-//! minutes. Between two races, each side's workers and army supply carry weights of their own:
-//! against a zerg, a terran whose same score is more army is the better placed, and from eight
-//! minutes on one whose score is more workers the worse.
+//! between protoss more so as the game goes on, between zergs most around thirteen minutes, between
+//! terrans most around eight. Between two races, each side's workers and army supply carry weights
+//! of their own: against a zerg, a terran whose same score is more army is the better placed, and
+//! after eight minutes one whose score is more workers the worse.
 //!
 //! Every constant here is a logistic fit of who won against these readings, taken from
 //! ShieldBattery's one-on-one games at every minute from two to twenty. Nothing here holds for a
@@ -38,14 +38,14 @@ use crate::playback_controls::{FASTEST_SPEED_INDEX, FRAME_DELAY_MS};
 const TILE_SEEN_WORTH: f32 = 0.2;
 
 /// How much of a player's unspent bank counts toward their score, early and late.
-const BANK_WORTH: (f32, f32) = (0.5, 0.15);
+const BANK_WORTH: (f32, f32) = (0.5, 0.25);
 
 /// The minutes between which a bank's worth falls from the first of [`BANK_WORTH`] to the second,
 /// in a straight line.
 const BANK_WORTH_FALLS: (f32, f32) = (9.0, 11.0);
 
 /// The power of the two scores' sum that the gap between them is divided by.
-const SIZE_POWER: f32 = 0.75;
+const SIZE_POWER: f32 = 0.5;
 
 /// The minutes of game time each matchup's curve is given at. Between two of them a curve is read
 /// off the straight line joining them; before the first and past the last it holds still.
@@ -110,78 +110,87 @@ const fn curve(
     }
 }
 
-const ZERG_TERRAN: MatchupCurve = curve(
-    [
-        0.282, 1.078, 1.721, 1.879, 1.772, 1.989, 1.709, 1.524, 1.516, 1.547,
-    ],
-    [
-        0.387, 0.607, 0.729, 0.652, 0.232, -0.750, -1.017, -1.428, -0.783, -0.271,
-    ],
-    Counts::EachSide {
-        first_workers: [-0.0030, 0.0191, 0.0076, 0.0053],
-        second_workers: [0.0458, -0.0123, -0.0388, -0.0301],
-        first_army: [0.0427, 0.0005, 0.0006, -0.0138],
-        second_army: [0.0614, 0.0363, 0.0134, 0.0064],
-    },
-);
+const ZERG_TERRAN: MatchupCurve = MatchupCurve {
+    minerals_left: 0.00257,
+    ..curve(
+        [
+            0.0263, 0.1379, 0.2047, 0.2108, 0.1797, 0.1697, 0.1460, 0.1282, 0.1060, 0.0882,
+        ],
+        [
+            0.512, 0.698, 0.821, 0.835, 0.525, -0.048, -0.573, -1.472, -0.789, -0.203,
+        ],
+        Counts::EachSide {
+            first_workers: [-0.0019, 0.0151, 0.0044, 0.0109],
+            second_workers: [0.0514, 0.0001, -0.0358, -0.0102],
+            first_army: [0.0443, -0.0058, -0.0015, 0.0059],
+            second_army: [0.0573, 0.0349, 0.0070, 0.0124],
+        },
+    )
+};
 
-const ZERG_PROTOSS: MatchupCurve = curve(
-    [
-        0.639, 1.257, 1.839, 2.100, 1.996, 2.193, 1.976, 1.585, 1.646, 1.508,
-    ],
-    [
-        0.581, 0.749, 1.042, 1.266, 1.316, 1.384, 1.151, 0.385, 1.132, 1.621,
-    ],
-    Counts::EachSide {
-        first_workers: [0.0117, -0.0041, 0.0104, -0.0273],
-        second_workers: [0.0593, -0.0040, -0.0081, -0.0247],
-        first_army: [0.0940, 0.0001, -0.0025, -0.0026],
-        second_army: [-0.0001, 0.0321, 0.0112, 0.0100],
-    },
-);
+const ZERG_PROTOSS: MatchupCurve = MatchupCurve {
+    minerals_left: 0.00400,
+    ..curve(
+        [
+            0.0956, 0.1604, 0.2383, 0.2290, 0.1980, 0.1921, 0.1545, 0.1276, 0.1138, 0.1007,
+        ],
+        [
+            0.469, 0.613, 0.886, 1.010, 0.981, 0.930, 0.485, 0.315, 0.699, 0.479,
+        ],
+        Counts::EachSide {
+            first_workers: [0.0185, 0.0088, 0.0012, -0.0105],
+            second_workers: [0.0544, -0.0004, -0.0130, -0.0193],
+            first_army: [0.0879, -0.0001, 0.0006, 0.0054],
+            second_army: [-0.0073, 0.0212, 0.0147, 0.0122],
+        },
+    )
+};
 
-const PROTOSS_TERRAN: MatchupCurve = curve(
-    [
-        0.896, 1.335, 1.769, 1.862, 1.878, 1.678, 1.756, 1.917, 1.706, 1.488,
-    ],
-    [
-        -0.119, -0.141, -0.258, -0.368, -0.459, -0.975, -1.112, -1.223, -1.137, -1.074,
-    ],
-    Counts::EachSide {
-        first_workers: [0.0050, 0.0216, -0.0263, -0.0044],
-        second_workers: [0.0164, 0.0182, -0.0313, -0.0071],
-        first_army: [0.0105, 0.0138, 0.0029, 0.0140],
-        second_army: [0.0714, 0.0208, 0.0091, 0.0141],
-    },
-);
+const PROTOSS_TERRAN: MatchupCurve = MatchupCurve {
+    minerals_left: 0.00273,
+    ..curve(
+        [
+            0.1330, 0.1680, 0.2127, 0.1981, 0.1846, 0.1650, 0.1466, 0.1304, 0.1156, 0.1067,
+        ],
+        [
+            -0.136, -0.166, -0.332, -0.428, -0.496, -1.001, -1.060, -0.909, -0.810, -0.787,
+        ],
+        Counts::EachSide {
+            first_workers: [0.0157, 0.0124, -0.0203, -0.0142],
+            second_workers: [0.0263, 0.0096, -0.0185, -0.0097],
+            first_army: [0.0209, 0.0112, 0.0057, 0.0123],
+            second_army: [0.0721, 0.0203, 0.0113, 0.0129],
+        },
+    )
+};
 
 const TERRAN_TERRAN: MatchupCurve = MatchupCurve {
     // A terran mirror's fourth minute sorts winners from losers worse than any other matchup's.
     reads_from: 5.0,
-    minerals_left: 0.104,
+    minerals_left: 0.00622,
     ..curve(
         [
-            1.026, 1.764, 1.707, 2.279, 2.102, 1.684, 1.489, 1.371, 1.235, 1.220,
+            0.1258, 0.2209, 0.1940, 0.2330, 0.2086, 0.1552, 0.1276, 0.1151, 0.0957, 0.0856,
         ],
         EVEN,
-        Counts::ArmyGap([0.0345, 0.4602, 0.2923, 0.2271]),
+        Counts::ArmyGap([0.0186, 0.1745, 0.0599, 0.1145]),
     )
 };
 
 const PROTOSS_PROTOSS: MatchupCurve = curve(
     [
-        1.092, 1.449, 2.018, 1.966, 2.046, 1.850, 1.778, 1.696, 1.637, 1.762,
+        0.1743, 0.1864, 0.2179, 0.2083, 0.2004, 0.1742, 0.1537, 0.1241, 0.1111, 0.1055,
     ],
     EVEN,
-    Counts::ArmyGap([0.1071, 0.4772, 0.7039, 0.9263]),
+    Counts::ArmyGap([0.0925, 0.1723, 0.2726, 0.2857]),
 );
 
 const ZERG_ZERG: MatchupCurve = curve(
     [
-        0.342, 1.139, 2.106, 1.984, 2.361, 2.156, 1.794, 1.617, 1.474, 0.934,
+        0.0640, 0.1435, 0.2649, 0.2504, 0.2653, 0.2295, 0.1807, 0.1420, 0.1151, 0.0957,
     ],
     EVEN,
-    Counts::ArmyGap([0.1833, 0.5735, 1.0711, 1.3757]),
+    Counts::ArmyGap([0.1415, 0.2346, 0.3021, 0.1982]),
 );
 
 /// How many minutes of game time `frame` is into a game, at the fastest speed, which
@@ -317,8 +326,7 @@ impl Counts {
     }
 }
 
-/// The gap between two amounts, scaled by the three-quarter power of their sum, counted as at
-/// least one.
+/// The gap between two amounts, scaled by the square root of their sum, counted as at least one.
 fn scaled_gap(mine: f32, theirs: f32) -> f32 {
     (mine - theirs) / (mine + theirs).max(1.0).powf(SIZE_POWER)
 }
@@ -408,9 +416,17 @@ mod tests {
         };
         let bank_of_a_hundred = |minutes: f32| banker.score(minutes).unwrap();
         assert!(close(bank_of_a_hundred(9.0), 50.0));
-        assert!(close(bank_of_a_hundred(10.0), 32.5));
-        assert!(close(bank_of_a_hundred(11.0), 15.0));
-        assert!(close(bank_of_a_hundred(25.0), 15.0));
+        assert!(close(bank_of_a_hundred(10.0), 37.5));
+        assert!(close(bank_of_a_hundred(11.0), 25.0));
+        assert!(close(bank_of_a_hundred(25.0), 25.0));
+    }
+
+    #[test]
+    fn a_gap_is_scaled_by_the_square_root_of_the_two_amounts_together() {
+        assert!(close(scaled_gap(5200.0, 4800.0), 4.0));
+        assert!(close(scaled_gap(4800.0, 5200.0), -4.0));
+        assert!(close(scaled_gap(100.0, 0.0), 10.0));
+        assert_eq!(scaled_gap(0.0, 0.0), 0.0);
     }
 
     #[test]
@@ -535,8 +551,8 @@ mod tests {
                 assert!(chance(race, minutes) > 0.5, "{race:?} at {minutes}");
             }
         }
-        // More so as the game goes on between zergs and between protoss; between terrans, most
-        // around eight minutes.
+        // More so at fifteen minutes than at five between zergs and between protoss; between
+        // terrans, most around eight minutes.
         for race in [RaceView::Zerg, RaceView::Protoss] {
             assert!(chance(race, 15.0) > chance(race, 5.0), "{race:?}");
         }
@@ -580,34 +596,49 @@ mod tests {
     }
 
     #[test]
-    fn minerals_left_count_between_two_terrans_from_eight_minutes() {
-        let rich = Side {
-            minerals_left: 12_000.0,
-            ..side(RaceView::Terran, 9000.0)
+    fn minerals_left_count_from_eight_minutes_except_between_zergs_and_between_protoss() {
+        let chance = |race: RaceView, opponent: RaceView, minutes: f32, mine: f32, theirs: f32| {
+            let player = Side {
+                minerals_left: mine,
+                ..side(race, 9000.0)
+            };
+            let other = Side {
+                minerals_left: theirs,
+                ..side(opponent, 9000.0)
+            };
+            win_chance(minutes, player, other).unwrap()
         };
-        let poor = Side {
-            minerals_left: 4000.0,
-            ..rich
-        };
-        assert_eq!(win_chance(7.9, rich, poor), Some(0.5));
-        let growing = win_chance(9.0, rich, poor).unwrap();
-        let full = win_chance(12.0, rich, poor).unwrap();
-        assert!(0.5 < growing && growing < full, "{growing} then {full}");
-        let gap = scaled_gap(12_000.0, 4000.0);
-        assert!(close(
-            full,
-            1.0 / (1.0 + (-TERRAN_TERRAN.minerals_left * gap).exp())
-        ));
-        // Between any other races they count for nothing.
-        let zerg = |minerals_left: f32| Side {
-            minerals_left,
-            ..side(RaceView::Zerg, 9000.0)
-        };
-        let terran = side(RaceView::Terran, 9000.0);
-        assert_eq!(
-            win_chance(12.0, zerg(12_000.0), terran),
-            win_chance(12.0, zerg(0.0), terran)
-        );
+        let log_odds = |chance: f32| (chance / (1.0 - chance)).ln();
+        for (race, opponent, curve) in [
+            (RaceView::Terran, RaceView::Terran, &TERRAN_TERRAN),
+            (RaceView::Zerg, RaceView::Terran, &ZERG_TERRAN),
+            (RaceView::Zerg, RaceView::Protoss, &ZERG_PROTOSS),
+            (RaceView::Protoss, RaceView::Terran, &PROTOSS_TERRAN),
+        ] {
+            // What a richer side gains over the same game with the minerals shared evenly.
+            let gain = |minutes: f32| {
+                log_odds(chance(race, opponent, minutes, 12_000.0, 4000.0))
+                    - log_odds(chance(race, opponent, minutes, 8000.0, 8000.0))
+            };
+            assert_eq!(gain(7.9), 0.0, "{race:?} v {opponent:?}");
+            let (growing, full) = (gain(9.0), gain(12.0));
+            assert!(
+                0.0 < growing && growing < full,
+                "{race:?} v {opponent:?}: {growing} then {full}"
+            );
+            let expected = curve.minerals_left * scaled_gap(12_000.0, 4000.0);
+            assert!(
+                (full - expected).abs() < 1e-3,
+                "{race:?} v {opponent:?}: {full} against {expected}"
+            );
+        }
+        for race in [RaceView::Zerg, RaceView::Protoss] {
+            assert_eq!(
+                chance(race, race, 12.0, 12_000.0, 4000.0),
+                chance(race, race, 12.0, 8000.0, 8000.0),
+                "{race:?}"
+            );
+        }
     }
 
     #[test]
