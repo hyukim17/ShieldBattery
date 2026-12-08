@@ -307,13 +307,6 @@ fn draw_panel(
         draw_note(ui, &gap.text(), size);
         return (picked, None);
     }
-    let bases = |lead: f32| {
-        tr!(
-            "observer.advantageBases",
-            "{{count}} bases",
-            count = format!("{:.1}", lead.abs())
-        )
-    };
     let advantage = match (view.series, view.lines.as_slice()) {
         (GraphSeries::Advantage, [first, second]) => Some((first, second)),
         _ => None,
@@ -327,7 +320,6 @@ fn draw_panel(
             // plot with the color of whoever is ahead.
             filled: true,
             below: Some((&second.label, second.color)),
-            reading: Some(&bases),
         }],
         None => view
             .lines
@@ -341,7 +333,6 @@ fn draw_panel(
                 // color alone.
                 filled: false,
                 below: None,
-                reading: None,
             })
             .collect(),
     };

@@ -145,9 +145,6 @@ pub struct Series<'a> {
     /// is everywhere else: below zero the line is theirs, drawn in their color, and the hover card
     /// names them with the size of their lead.
     pub below: Option<(&'a str, Color32)>,
-    /// How the hover card writes one of this series' values, where not as its axis does: a lead
-    /// with the word for what it counts, whose place and form a translation decides.
-    pub reading: Option<&'a dyn Fn(f32) -> String>,
 }
 
 impl Series<'_> {
@@ -593,7 +590,7 @@ fn hover_card(
                         .galley(ui, label),
                     text::numeral(12.0)
                         .with_color(color)
-                        .galley(ui, &reading(axis, *value, line.reading)),
+                        .galley(ui, &axis.reading(*value)),
                 )
             })
             .collect();
@@ -649,14 +646,6 @@ fn hover_card(
             );
         }
     });
-}
-
-/// A reading as the hover card writes it: `axis`'s way, then `unit` after it where there is one.
-fn reading(axis: ValueAxis, value: f32, written: Option<&dyn Fn(f32) -> String>) -> String {
-    match written {
-        Some(write) => write(value),
-        None => axis.reading(value),
-    }
 }
 
 /// Which of `count` samples spread across `plot` (see [`sample_fraction`]) is drawn nearest
@@ -1026,7 +1015,6 @@ mod tests {
                 values,
                 filled: false,
                 below: None,
-                reading: None,
             }
         }
         assert_eq!(blank_spans(&[series(&early)], 5), vec![0..3]);
@@ -1123,12 +1111,9 @@ mod tests {
     }
 
     #[test]
-    fn a_lead_read_off_a_plot_is_its_size_in_its_unit() {
+    fn a_lead_read_off_a_plot_is_its_size() {
         assert_eq!(ValueAxis::Lead.reading(2.34), "2.3");
         assert_eq!(ValueAxis::Lead.reading(-2.34), "2.3");
-        let bases = |lead: f32| format!("{:.1} bases", lead.abs());
-        assert_eq!(reading(ValueAxis::Lead, -1.47, Some(&bases)), "1.5 bases");
-        assert_eq!(reading(ValueAxis::Counts, 1200.0, None), "1.2k");
     }
 
     #[test]
@@ -1147,7 +1132,6 @@ mod tests {
             values,
             filled: false,
             below: Some(("Sorrow", Color32::GREEN)),
-            reading: None,
         }
     }
 
