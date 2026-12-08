@@ -716,8 +716,8 @@ fn on_screen(knobs: &Knobs, state: &State, t: f64) -> OnScreenView {
 /// A game with one player per side has only one answer, so the panel is told there is no grouping
 /// to name rather than titled with a distinction it does not have.
 fn graphs_view(knobs: &Knobs, request: GraphRequest, game_secs: u64) -> GraphsView {
-    if request.series == GraphSeries::WinChance {
-        return win_chance_view(knobs, game_secs);
+    if request.series == GraphSeries::Advantage {
+        return advantage_view(knobs, game_secs);
     }
     let has_teams = knobs.has_teams();
     let per_player = request.per_player || !has_teams;
@@ -757,9 +757,10 @@ fn graphs_view(knobs: &Knobs, request: GraphRequest, game_secs: u64) -> GraphsVi
     }
 }
 
-/// The graphs panel's lines of each player's chance of winning, which only a game of two players
-/// has: any other game gets the panel's reason why not.
-fn win_chance_view(knobs: &Knobs, game_secs: u64) -> GraphsView {
+/// The graphs panel's view of a game's advantage: each player's chance of winning, which the panel
+/// plots as one line between them. Only a game of two players has one: any other game gets the
+/// panel's reason why not.
+fn advantage_view(knobs: &Knobs, game_secs: u64) -> GraphsView {
     let lines = match knobs.player_count() == 2 && !knobs.has_teams() {
         true => {
             let points = GRAPH_POINTS.min(game_secs as usize + 1).max(2);
@@ -783,8 +784,9 @@ fn win_chance_view(knobs: &Knobs, game_secs: u64) -> GraphsView {
         false => Vec::new(),
     };
     GraphsView {
-        series: GraphSeries::WinChance,
+        series: GraphSeries::Advantage,
         span_secs: game_secs as u32,
+        last_step: 1.0,
         gap: lines.is_empty().then_some(GraphGap::NotOneOnOne),
         lines,
         grouping: None,
@@ -855,8 +857,8 @@ fn sample(knobs: &Knobs, index: usize, series: GraphSeries, t: f64) -> f32 {
         GraphSeries::Supply => supply(knobs, index, t).0 as f32,
         GraphSeries::Workers => workers(index, t).0 as f32,
         GraphSeries::Kills => unit_trade(index, t).0 as f32,
-        GraphSeries::WinChance => {
-            unreachable!("a chance of winning is two players' together, plotted by win_chance_view")
+        GraphSeries::Advantage => {
+            unreachable!("an advantage is two players' together, plotted by advantage_view")
         }
     }
 }

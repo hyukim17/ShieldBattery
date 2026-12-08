@@ -678,10 +678,10 @@ impl<'a> StatsAsOf<'a> {
     /// segments shorter than a pixel. Spaced by frame rather than by sample, so a stretch the
     /// samples are sparse over takes up the time it lasted.
     ///
-    /// A chance of winning is not one player's to plot: it is two players' together, read by
-    /// [`win_chance_series`](Self::win_chance_series), and nothing is read for it here.
+    /// An advantage is not one player's to plot: it is two players' together, read off their
+    /// chances by [`win_chance_series`](Self::win_chance_series), and nothing is read for it here.
     pub fn series(&self, player: u8, series: GraphSeries, points: usize) -> Vec<f32> {
-        if player as usize >= MAX_PLAYERS || series == GraphSeries::WinChance {
+        if player as usize >= MAX_PLAYERS || series == GraphSeries::Advantage {
             return Vec::new();
         }
         thinned(self.rows, points)
@@ -839,7 +839,7 @@ fn value_at(rows: &[SampleRow], index: usize, player: usize, series: GraphSeries
         GraphSeries::Workers => sample.workers as f32,
         GraphSeries::Kills => sample.units_killed as f32,
         // Two players' together, which `series` reads none of: see `win_chance_series`.
-        GraphSeries::WinChance => f32::NAN,
+        GraphSeries::Advantage => f32::NAN,
     }
 }
 
@@ -2010,7 +2010,7 @@ mod tests {
         assert!(
             stats
                 .as_of(u32::MAX)
-                .series(0, GraphSeries::WinChance, 1000)
+                .series(0, GraphSeries::Advantage, 1000)
                 .is_empty()
         );
     }

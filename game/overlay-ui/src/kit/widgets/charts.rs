@@ -24,6 +24,8 @@ const LEGEND_HEIGHT: f32 = 16.0;
 const NO_LEGEND_HEIGHT: f32 = theme::SPACE_SM;
 /// Width of the color swatch opening each of the legend's names.
 const LEGEND_SWATCH_WIDTH: f32 = 10.0;
+/// Height of a lead's triangle swatch (see [`Swatch`]), in the legend and the hover card.
+const LEGEND_TRIANGLE_HEIGHT: f32 = 7.0;
 /// Thickness of a plotted line.
 const LINE_WIDTH: f32 = 1.5;
 /// Thickness of the one line the pointer is nearest, which is how a plot of five says which of them
@@ -54,6 +56,9 @@ pub enum ValueAxis {
     /// axis's middle line is then 50%, which is the one reading a chance is told apart by, and a
     /// scale that moved with the peak would move it.
     Percent,
+    /// From -1 to 1 around an even 0, for one side's lead over another: the first's chance less the
+    /// second's. Fixed for the reason a chance is: the middle line is then the even point.
+    Lead,
 }
 
 impl ValueAxis {
@@ -62,6 +67,15 @@ impl ValueAxis {
         match self {
             ValueAxis::Counts => nice_ceiling(peak),
             ValueAxis::Percent => 100.0,
+            ValueAxis::Lead => 1.0,
+        }
+    }
+
+    /// The value at the bottom of the axis.
+    fn bottom(self) -> f32 {
+        match self {
+            ValueAxis::Counts | ValueAxis::Percent => 0.0,
+            ValueAxis::Lead => -1.0,
         }
     }
 
@@ -70,16 +84,20 @@ impl ValueAxis {
         match self {
             ValueAxis::Counts => short_number(value),
             ValueAxis::Percent => format!("{value:.0}%"),
+            ValueAxis::Lead => format!("{value:.0}"),
         }
     }
 
     /// How a value read off a plot is written in the hover card. A chance is written no nearer
     /// certain than 1% or 99%: the curves a chance comes from only approach either end, so 0% or
-    /// 100% would claim a certainty no reading has. The line is still drawn where the value is.
+    /// 100% would claim a certainty no reading has. A lead is written as its size, the card naming
+    /// whose it is, and for the same reason no nearer certain than 0.98, the lead of a 99% chance
+    /// over a 1% one. The line is still drawn where the value is.
     fn reading(self, value: f32) -> String {
         match self {
             ValueAxis::Counts => short_number(value),
             ValueAxis::Percent => format!("{:.0}%", value.clamp(1.0, 99.0)),
+            ValueAxis::Lead => format!("{:.2}", value.abs().min(0.98)),
         }
     }
 }
@@ -115,8 +133,51 @@ pub struct Series<'a> {
     /// the one before it ([`TimeAxis::last_step`]). A NaN is a moment the series has no value for:
     /// the line breaks there, and the hover card leaves it out, rather than either inventing a value.
     pub values: &'a [f32],
-    /// Whether the area under the line is washed in the series color.
+    /// Whether the area under the line is washed in the series color: down to the bottom of the
+    /// plot, or for a lead to zero, in the color of whichever side the line is on.
     pub filled: bool,
+    /// For a series that is one side's lead over another, the other side, named and colored as it
+    /// is everywhere else: below zero the line is theirs, drawn in their color, and the hover card
+    /// names them with the size of their lead.
+    pub below: Option<(&'a str, Color32)>,
+}
+
+impl Series<'_> {
+    /// Whose the line is where it reads `value`: its name, its color, and what opens its name in
+    /// the legend and the hover card.
+    fn owner(&self, value: f32) -> (&str, Color32, Swatch) {
+        match self.below {
+            None => (self.label, self.color, Swatch::Bar),
+            Some((label, color)) if value < 0.0 => (label, color, Swatch::Down),
+            Some(_) => (self.label, self.color, Swatch::Up),
+        }
+    }
+}
+
+/// What opens a name in the legend and the hover card: a bar for a line of its own, or, for a
+/// lead's two sides, a triangle pointing the way the line goes when that side is ahead, which says
+/// whose half of the plot is whose without leaning on their two colors alone.
+#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+enum Swatch {
+    Bar,
+    Up,
+    Down,
+}
+
+impl Swatch {
+    /// Draws this swatch to fill `rect`, a bar through its middle or a triangle filling it.
+    fn paint(self, painter: &egui::Painter, rect: Rect, color: Color32) {
+        let points = match self {
+            Swatch::Bar => {
+                let bar = Rect::from_center_size(rect.center(), vec2(rect.width(), 3.0));
+                painter.rect_filled(bar, 0, color);
+                return;
+            }
+            Swatch::Up => vec![rect.center_top(), rect.right_bottom(), rect.left_bottom()],
+            Swatch::Down => vec![rect.left_top(), rect.right_top(), rect.center_bottom()],
+        };
+        painter.add(Shape::convex_polygon(points, color, Stroke::NONE));
+    }
 }
 
 /// A multi-series line chart with a value axis, a time axis and a legend.
@@ -219,8 +280,13 @@ fn draw_line_plot(
         .flat_map(|line| line.values.iter().copied())
         .fold(0.0f32, f32::max);
     let top_value = axis.top(peak);
+    let bottom_value = axis.bottom();
     let label_spec = text::numeral(11.0).with_color(theme::TEXT_DIM);
-    for (fraction, value) in [(0.0f32, top_value), (0.5, top_value * 0.5), (1.0, 0.0)] {
+    for (fraction, value) in [
+        (0.0f32, top_value),
+        (0.5, (top_value + bottom_value) * 0.5),
+        (1.0, bottom_value),
+    ] {
         let y = plot.top() + plot.height() * fraction;
         if fraction > 0.0 && fraction < 1.0 {
             painter.add(Shape::line_segment(
@@ -265,7 +331,8 @@ fn draw_line_plot(
         }
     }
 
-    let hover = hover_state(&response, plot, series, top_value, last_step);
+    let scale = (bottom_value, top_value);
+    let hover = hover_state(&response, plot, series, scale, last_step);
     let clicked_secs = hover
         .as_ref()
         .filter(|_| response.clicked())
@@ -283,23 +350,40 @@ fn draw_line_plot(
             false => LINE_WIDTH,
         };
         for run in valued_runs(line.values) {
+            let values = &line.values[run.clone()];
             let points: Vec<Pos2> = run
                 .map(|index| {
                     pos2(
                         sample_x(plot, sample_fraction(index, line.values.len(), last_step)),
-                        sample_y(plot, line.values[index], top_value),
+                        sample_y(plot, line.values[index], scale),
                     )
                 })
                 .collect();
             if points.len() < 2 {
                 continue;
             }
-            if line.filled {
-                ui.painter()
-                    .add(area_under(&points, plot.bottom(), line.color));
+            match line.below {
+                Some((_, below_color)) => {
+                    // Each piece lies wholly on its side of zero, so the washes never overlap.
+                    let zero = sample_y(plot, 0.0, scale);
+                    for (piece, above) in split_at_zero(&points, values, zero) {
+                        let color = if above { line.color } else { below_color };
+                        if line.filled {
+                            ui.painter().add(area_under(&piece, zero, color));
+                        }
+                        ui.painter()
+                            .add(Shape::line(piece, Stroke::new(width, color)));
+                    }
+                }
+                None => {
+                    if line.filled {
+                        ui.painter()
+                            .add(area_under(&points, plot.bottom(), line.color));
+                    }
+                    ui.painter()
+                        .add(Shape::line(points, Stroke::new(width, line.color)));
+                }
             }
-            ui.painter()
-                .add(Shape::line(points, Stroke::new(width, line.color)));
         }
     }
 
@@ -315,12 +399,15 @@ fn draw_line_plot(
     }
 
     let mut legend_right = rect.right();
-    for (galley, color) in legend.into_iter().flatten().rev() {
+    for (galley, color, swatch) in legend.into_iter().flatten().rev() {
         let left = legend_right - galley.size().x - LEGEND_SWATCH_WIDTH - theme::SPACE_XS;
         let middle = rect.top() + LEGEND_HEIGHT * 0.5;
-        ui.painter().rect_filled(
-            Rect::from_min_size(pos2(left, middle - 1.5), vec2(LEGEND_SWATCH_WIDTH, 3.0)),
-            0,
+        swatch.paint(
+            ui.painter(),
+            Rect::from_min_size(
+                pos2(left, middle - LEGEND_TRIANGLE_HEIGHT * 0.5),
+                vec2(LEGEND_SWATCH_WIDTH, LEGEND_TRIANGLE_HEIGHT),
+            ),
             color,
         );
         ui.painter().galley(
@@ -343,7 +430,7 @@ fn draw_line_plot(
             ui.painter().circle_filled(
                 pos2(hover.x, reading.y),
                 radius,
-                series[reading.series].color,
+                series[reading.series].owner(reading.value).1,
             );
         }
         hover_card(
@@ -404,7 +491,7 @@ fn hover_state(
     response: &Response,
     plot: Rect,
     series: &[Series<'_>],
-    top_value: f32,
+    scale: (f32, f32),
     last_step: f32,
 ) -> Option<Hover> {
     let pointer = response.hover_pos().filter(|pos| plot.contains(*pos))?;
@@ -425,7 +512,7 @@ fn hover_state(
             Some(Reading {
                 series: slot,
                 value,
-                y: sample_y(plot, value, top_value),
+                y: sample_y(plot, value, scale),
             })
             .filter(|reading| reading.value.is_finite())
         })
@@ -484,11 +571,12 @@ fn hover_card(
                     true => theme::TEXT_PRIMARY,
                     false => theme::TEXT_SECONDARY,
                 };
+                let (label, swatch_color, swatch) = line.owner(*value);
                 (
-                    line.color,
+                    (swatch_color, swatch),
                     text::body(12.0, BodyWeight::Medium)
                         .with_color(color)
-                        .galley(ui, line.label),
+                        .galley(ui, label),
                     text::numeral(12.0)
                         .with_color(color)
                         .galley(ui, &axis.reading(*value)),
@@ -510,15 +598,21 @@ fn hover_card(
         let (rect, _) = ui.allocate_exact_size(vec2(width, header.size().y), Sense::hover());
         let color = theme::TEXT_DIM;
         ui.painter().galley(rect.left_top(), header, color);
-        for (swatch, label, value) in laid {
+        for ((swatch_color, swatch), label, value) in laid {
             let height = label.size().y.max(value.size().y);
             let (rect, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
             let painter = ui.painter();
-            painter.rect_filled(
-                Rect::from_center_size(pos2(rect.left() + SWATCH.x * 0.5, rect.center().y), SWATCH),
-                0,
-                swatch,
-            );
+            let at = pos2(rect.left() + SWATCH.x * 0.5, rect.center().y);
+            match swatch {
+                Swatch::Bar => {
+                    painter.rect_filled(Rect::from_center_size(at, SWATCH), 0, swatch_color);
+                }
+                _ => swatch.paint(
+                    painter,
+                    Rect::from_center_size(at, vec2(SWATCH.x * 0.75, LEGEND_TRIANGLE_HEIGHT)),
+                    swatch_color,
+                ),
+            }
             let left = rect.left() + SWATCH.x + theme::SPACE_SM;
             let middle = rect.center().y;
             painter.galley(
@@ -556,22 +650,33 @@ fn nearest_sample(plot: Rect, pointer_x: f32, count: usize, last_step: f32) -> u
         .unwrap_or(0)
 }
 
-/// The legend's names, laid out, with the color of the line each names. `None` for a plot with no
-/// lines.
-fn legend_entries(ui: &Ui, series: &[Series<'_>]) -> Option<Vec<(Arc<Galley>, Color32)>> {
+/// The legend's names, laid out, with the color and swatch of the line each names: a lead names
+/// both its sides, the one above zero first. `None` for a plot with no lines.
+fn legend_entries(ui: &Ui, series: &[Series<'_>]) -> Option<Vec<(Arc<Galley>, Color32, Swatch)>> {
     (!series.is_empty()).then(|| {
-        series
-            .iter()
-            .map(|line| (text::column_label().galley(ui, line.label), line.color))
+        legend_names(series)
+            .into_iter()
+            .map(|(label, color, swatch)| (text::column_label().galley(ui, label), color, swatch))
             .collect()
     })
 }
 
+/// Who the legend names, in order, each with its color and swatch.
+fn legend_names<'a>(series: &'a [Series<'a>]) -> Vec<(&'a str, Color32, Swatch)> {
+    series
+        .iter()
+        .flat_map(|line| match line.below {
+            None => vec![line.owner(0.0)],
+            Some((label, color)) => vec![line.owner(0.0), (label, color, Swatch::Down)],
+        })
+        .collect()
+}
+
 /// How wide the legend runs, from its first swatch to its last name.
-fn legend_width(entries: &[(Arc<Galley>, Color32)]) -> f32 {
+fn legend_width(entries: &[(Arc<Galley>, Color32, Swatch)]) -> f32 {
     let names: f32 = entries
         .iter()
-        .map(|(galley, _)| galley.size().x + LEGEND_SWATCH_WIDTH + theme::SPACE_XS)
+        .map(|(galley, _, _)| galley.size().x + LEGEND_SWATCH_WIDTH + theme::SPACE_XS)
         .sum();
     names + theme::SPACE_MD * entries.len().saturating_sub(1) as f32
 }
@@ -609,7 +714,7 @@ pub fn sparkline_to(ui: &mut Ui, values: &[f32], top: f32, size: Vec2, color: Co
     if !ui.is_rect_visible(rect) {
         return response;
     }
-    let points = plot_points(rect, values, top, 1.0);
+    let points = plot_points(rect, values, (0.0, top), 1.0);
     ui.painter().add(Shape::line_segment(
         [
             pos2(rect.left(), rect.bottom()),
@@ -730,14 +835,14 @@ fn blank_spans(series: &[Series<'_>], count: usize) -> Vec<Range<usize>> {
 
 /// Maps samples onto a rect, oldest at the left edge and the last at the right (see
 /// [`sample_fraction`]).
-fn plot_points(rect: Rect, values: &[f32], top_value: f32, last_step: f32) -> Vec<Pos2> {
+fn plot_points(rect: Rect, values: &[f32], scale: (f32, f32), last_step: f32) -> Vec<Pos2> {
     values
         .iter()
         .enumerate()
         .map(|(index, value)| {
             pos2(
                 sample_x(rect, sample_fraction(index, values.len(), last_step)),
-                sample_y(rect, *value, top_value),
+                sample_y(rect, *value, scale),
             )
         })
         .collect()
@@ -760,13 +865,38 @@ fn sample_x(rect: Rect, along: f32) -> f32 {
     rect.left() + rect.width() * along
 }
 
-/// Where a value sits in a rect scaled to `top_value`.
-fn sample_y(rect: Rect, value: f32, top_value: f32) -> f32 {
-    let top = top_value.max(f32::MIN_POSITIVE);
-    rect.bottom() - rect.height() * (value / top).clamp(0.0, 1.0)
+/// Where a value sits in a rect scaled from the first of `scale` at its bottom to the second at its
+/// top.
+fn sample_y(rect: Rect, value: f32, (bottom, top): (f32, f32)) -> f32 {
+    let range = (top - bottom).max(f32::MIN_POSITIVE);
+    rect.bottom() - rect.height() * ((value - bottom) / range).clamp(0.0, 1.0)
 }
 
-/// The washed area between a plotted line and the bottom of its plot.
+/// Cuts a line of `points`, plotting `values`, where it crosses zero, which is drawn at `zero_y`:
+/// each piece with whether it lies at or above zero. The crossing ends one piece and starts the
+/// next, so the two meet.
+fn split_at_zero(points: &[Pos2], values: &[f32], zero_y: f32) -> Vec<(Vec<Pos2>, bool)> {
+    let mut pieces: Vec<(Vec<Pos2>, bool)> = Vec::new();
+    for (index, (&point, &value)) in points.iter().zip(values).enumerate() {
+        let above = value >= 0.0;
+        match pieces.last_mut() {
+            Some((piece, piece_above)) if *piece_above != above => {
+                let before = values[index - 1];
+                let along = before / (before - value);
+                let from = points[index - 1];
+                let crossing = pos2(from.x + (point.x - from.x) * along, zero_y);
+                piece.push(crossing);
+                pieces.push((vec![crossing, point], above));
+            }
+            Some((piece, _)) => piece.push(point),
+            None => pieces.push((vec![point], above)),
+        }
+    }
+    pieces
+}
+
+/// The washed area between a plotted line and `bottom`: its plot's bottom edge, or for a lead the
+/// zero line.
 fn area_under(points: &[egui::Pos2], bottom: f32, color: Color32) -> Shape {
     let mut mesh = Mesh::default();
     let fill = color.gamma_multiply(0.18);
@@ -867,6 +997,7 @@ mod tests {
                 color: Color32::WHITE,
                 values,
                 filled: false,
+                below: None,
             }
         }
         assert_eq!(blank_spans(&[series(&early)], 5), vec![0..3]);
@@ -945,5 +1076,99 @@ mod tests {
     fn a_pointer_exactly_between_two_series_keeps_picking_the_first() {
         assert_eq!(nearest_series(&[40.0, 60.0], 50.0), Some(0));
         assert_eq!(nearest_series(&[60.0, 40.0], 50.0), Some(0));
+    }
+
+    #[test]
+    fn a_lead_axis_runs_from_minus_one_to_one_around_an_even_zero() {
+        assert_eq!(ValueAxis::Lead.top(0.37), 1.0);
+        assert_eq!(ValueAxis::Lead.bottom(), -1.0);
+        assert_eq!(ValueAxis::Counts.bottom(), 0.0);
+        assert_eq!(ValueAxis::Percent.bottom(), 0.0);
+        assert_eq!(ValueAxis::Lead.label(1.0), "1");
+        assert_eq!(ValueAxis::Lead.label(0.0), "0");
+        assert_eq!(ValueAxis::Lead.label(-1.0), "-1");
+        // Zero sits halfway up a plot that runs from -1 to 1.
+        assert_eq!(sample_y(plot(), 0.0, (-1.0, 1.0)), 75.0);
+        assert_eq!(sample_y(plot(), -1.0, (-1.0, 1.0)), 150.0);
+        assert_eq!(sample_y(plot(), 50.0, (0.0, 100.0)), 75.0);
+    }
+
+    #[test]
+    fn a_lead_read_off_a_plot_is_its_size_and_never_certain() {
+        assert_eq!(ValueAxis::Lead.reading(0.344), "0.34");
+        assert_eq!(ValueAxis::Lead.reading(-0.344), "0.34");
+        assert_eq!(ValueAxis::Lead.reading(0.996), "0.98");
+        assert_eq!(ValueAxis::Lead.reading(-1.0), "0.98");
+    }
+
+    fn lead<'a>(values: &'a [f32]) -> Series<'a> {
+        Series {
+            label: "Rhynso",
+            color: Color32::RED,
+            values,
+            filled: false,
+            below: Some(("Sorrow", Color32::GREEN)),
+        }
+    }
+
+    #[test]
+    fn a_lead_belongs_to_the_side_it_favours_and_even_to_the_first() {
+        let line = lead(&[]);
+        assert_eq!(line.owner(12.0), ("Rhynso", Color32::RED, Swatch::Up));
+        assert_eq!(line.owner(0.0), ("Rhynso", Color32::RED, Swatch::Up));
+        assert_eq!(line.owner(-12.0), ("Sorrow", Color32::GREEN, Swatch::Down));
+        let own = Series {
+            below: None,
+            ..lead(&[])
+        };
+        assert_eq!(own.owner(-12.0), ("Rhynso", Color32::RED, Swatch::Bar));
+    }
+
+    #[test]
+    fn a_leads_legend_names_both_sides_the_one_above_zero_first() {
+        let lines = [lead(&[])];
+        assert_eq!(
+            legend_names(&lines),
+            vec![
+                ("Rhynso", Color32::RED, Swatch::Up),
+                ("Sorrow", Color32::GREEN, Swatch::Down),
+            ]
+        );
+        let own = [Series {
+            below: None,
+            ..lead(&[])
+        }];
+        assert_eq!(
+            legend_names(&own),
+            vec![("Rhynso", Color32::RED, Swatch::Bar)]
+        );
+    }
+
+    #[test]
+    fn a_lead_line_is_cut_where_it_crosses_zero() {
+        let values = [10.0, -10.0, -5.0, 15.0];
+        let points: Vec<Pos2> = (0..4).map(|i| pos2(i as f32 * 100.0, -values[i])).collect();
+        let pieces = split_at_zero(&points, &values, 0.0);
+        assert_eq!(
+            pieces,
+            vec![
+                (vec![points[0], pos2(50.0, 0.0)], true),
+                (
+                    vec![pos2(50.0, 0.0), points[1], points[2], pos2(225.0, 0.0)],
+                    false
+                ),
+                (vec![pos2(225.0, 0.0), points[3]], true),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_lead_line_that_never_crosses_zero_is_one_piece() {
+        let values = [0.0, 5.0, 0.0];
+        let points: Vec<Pos2> = (0..3).map(|i| pos2(i as f32, -values[i])).collect();
+        assert_eq!(
+            split_at_zero(&points, &values, 0.0),
+            vec![(points.clone(), true)]
+        );
     }
 }

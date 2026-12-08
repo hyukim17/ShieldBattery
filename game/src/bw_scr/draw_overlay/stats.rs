@@ -900,8 +900,8 @@ fn build_graphs_view(
     series: GraphSeries,
     grouping: Option<GraphGrouping>,
 ) -> GraphsView {
-    if series == GraphSeries::WinChance {
-        return build_win_chance_view(players, stats);
+    if series == GraphSeries::Advantage {
+        return build_advantage_view(players, stats);
     }
     let of_player = |player: &StatsPlayer| {
         stats
@@ -945,9 +945,10 @@ fn build_graphs_view(
     }
 }
 
-/// Builds the graphs panel's view of each player's chance of winning, which only a game of one
-/// player against one other has: any other game gets the panel's reason why not.
-fn build_win_chance_view(players: &[StatsPlayer], stats: Option<&StatsAsOf<'_>>) -> GraphsView {
+/// Builds the graphs panel's view of a game's advantage: each player's chance of winning, which the
+/// panel plots as one line between them. Only a game of one player against one other has one: any
+/// other game gets the panel's reason why not.
+fn build_advantage_view(players: &[StatsPlayer], stats: Option<&StatsAsOf<'_>>) -> GraphsView {
     let pair = match players {
         [first, second] if first.team != second.team => Some([first, second]),
         _ => None,
@@ -972,7 +973,7 @@ fn build_win_chance_view(players: &[StatsPlayer], stats: Option<&StatsAsOf<'_>>)
         None => (Vec::new(), Some(GraphGap::NotOneOnOne)),
     };
     GraphsView {
-        series: GraphSeries::WinChance,
+        series: GraphSeries::Advantage,
         span_secs: 0,
         last_step: stats.map_or(1.0, |stats| stats.graph_last_step(GRAPH_POINTS)),
         lines,

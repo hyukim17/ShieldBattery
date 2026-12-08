@@ -1,4 +1,5 @@
-//! The graphs panel: one measurement of the game, plotted for every player since the first frame.
+//! The graphs panel: one measurement of the game, plotted for every player since the first frame,
+//! or for a one-on-one game's advantage, as one line between its two players.
 //!
 //! A panel that plotted everything at once would plot nothing legibly, so it plots one series at a
 //! time. Which one is up, and which one the watcher could have instead, is the tab strip under the
@@ -57,9 +58,14 @@ pub(crate) fn fits(top: f32, floor: f32) -> bool {
 /// that came from.
 #[derive(Copy, Clone, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
 pub enum GraphSeries {
-    /// Each player's chance of winning, read off everything they own, their bank and their sight
-    /// of the map (see [`crate::observer::advantage`]). A one-on-one game's alone.
-    WinChance,
+    /// How far the first of a one-on-one game's two players is ahead: their chance of winning less
+    /// the other's, read off everything each owns, their bank and their sight of the map (see
+    /// [`crate::observer::advantage`]), from -1 to 1. One line rather than two: the two players'
+    /// chances always make one together, so either line is the other upside down. The host hands
+    /// over each player's chance in percent as a line of its own, the first the one plotted above
+    /// zero, and the panel plots the gap between them, filled to zero in the color of whoever is
+    /// ahead.
+    Advantage,
     /// What each player's standing army cost to build, in minerals and gas together.
     #[default]
     ArmyValue,
@@ -75,7 +81,7 @@ pub enum GraphSeries {
 
 impl GraphSeries {
     pub const ALL: [GraphSeries; 6] = [
-        GraphSeries::WinChance,
+        GraphSeries::Advantage,
         GraphSeries::ArmyValue,
         GraphSeries::Income,
         GraphSeries::Supply,
@@ -104,17 +110,17 @@ impl GraphSeries {
     /// What its values are counted in, which is what the plot's value axis runs over.
     fn axis(self) -> ValueAxis {
         match self {
-            GraphSeries::WinChance => ValueAxis::Percent,
+            GraphSeries::Advantage => ValueAxis::Lead,
             _ => ValueAxis::Counts,
         }
     }
 
     /// What the plot says over a stretch of the game this series has no value for, where it has
-    /// one: a chance of winning is not read in the opening, which nothing about the game says
-    /// enough about yet (see [`crate::observer::advantage::win_chance`]).
+    /// one: an advantage is not read in the opening, which nothing about the game says enough
+    /// about yet (see [`crate::observer::advantage::win_chance`]).
     fn blank_label(self) -> Option<String> {
         match self {
-            GraphSeries::WinChance => Some(tr!("observer.winChanceTooEarly", "Too early to call")),
+            GraphSeries::Advantage => Some(tr!("observer.advantageTooEarly", "Too early to call")),
             _ => None,
         }
     }
@@ -122,7 +128,7 @@ impl GraphSeries {
     /// What this series is called, which is what its tab is labeled with.
     pub fn title(self) -> String {
         match self {
-            GraphSeries::WinChance => tr!("observer.seriesWinChance", "Win chance"),
+            GraphSeries::Advantage => tr!("observer.seriesAdvantage", "Advantage"),
             GraphSeries::ArmyValue => tr!("observer.seriesArmyValue", "Army value"),
             GraphSeries::Income => tr!("observer.seriesIncome", "Income"),
             GraphSeries::Supply => tr!("observer.seriesSupply", "Supply"),
@@ -134,7 +140,7 @@ impl GraphSeries {
     /// A short name for this series in a knob panel or a log line.
     pub fn label(self) -> &'static str {
         match self {
-            GraphSeries::WinChance => "win chance",
+            GraphSeries::Advantage => "advantage",
             GraphSeries::ArmyValue => "army value",
             GraphSeries::Income => "income",
             GraphSeries::Supply => "supply",
@@ -148,7 +154,7 @@ impl GraphSeries {
 /// plot.
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
 pub enum GraphGap {
-    /// A chance of winning is only read in a game of one player against one other.
+    /// An advantage is only read in a game of one player against one other.
     NotOneOnOne,
 }
 
@@ -157,8 +163,8 @@ impl GraphGap {
     fn text(self) -> String {
         match self {
             GraphGap::NotOneOnOne => tr!(
-                "observer.winChanceOneOnOne",
-                "Win chance is only read in one-on-one games"
+                "observer.advantageOneOnOne",
+                "Advantage is only read in one-on-one games"
             ),
         }
     }
@@ -301,18 +307,35 @@ fn draw_panel(
         draw_note(ui, &gap.text(), size);
         return (picked, None);
     }
-    let series: Vec<Series<'_>> = view
-        .lines
-        .iter()
-        .map(|line| Series {
-            label: &line.label,
-            color: line.color,
-            values: &line.values,
-            // Two washed areas over each other would make the overlap a third color that belongs to
-            // neither player, so the lines are drawn bare and told apart by their color alone.
-            filled: false,
-        })
-        .collect();
+    let advantage = match (view.series, view.lines.as_slice()) {
+        (GraphSeries::Advantage, [first, second]) => Some((first, second, lead(first, second))),
+        _ => None,
+    };
+    let series: Vec<Series<'_>> = match &advantage {
+        Some((first, second, values)) => vec![Series {
+            label: &first.label,
+            color: first.color,
+            values,
+            // The two sides' washes lie on either side of zero and never overlap, and fill the
+            // plot with the color of whoever is ahead.
+            filled: true,
+            below: Some((&second.label, second.color)),
+        }],
+        None => view
+            .lines
+            .iter()
+            .map(|line| Series {
+                label: &line.label,
+                color: line.color,
+                values: &line.values,
+                // Two washed areas over each other would make the overlap a third color that
+                // belongs to neither player, so the lines are drawn bare and told apart by their
+                // color alone.
+                filled: false,
+                below: None,
+            })
+            .collect(),
+    };
     let axis = view.series.axis();
     let blank = view.series.blank_label();
     let seek_secs = if seekable {
@@ -324,6 +347,18 @@ fn draw_panel(
         None
     };
     (picked, seek_secs)
+}
+
+/// The first line's lead over the second, sample by sample: an advantage's one line, from each
+/// player's chance of winning in percent, as a share from -1 to 1. No value (NaN) wherever either
+/// has none.
+fn lead(first: &GraphLineView, second: &GraphLineView) -> Vec<f32> {
+    first
+        .values
+        .iter()
+        .zip(&second.values)
+        .map(|(first, second)| (first - second) / 100.0)
+        .collect()
 }
 
 /// Says `note` in the room the plot would have taken, so the panel keeps its height and its tabs
@@ -435,7 +470,7 @@ mod tests {
     #[test]
     fn a_gap_keeps_the_panel_up_with_nothing_to_plot() {
         let view = GraphsView {
-            series: GraphSeries::WinChance,
+            series: GraphSeries::Advantage,
             span_secs: 600,
             last_step: 1.0,
             lines: Vec::new(),
@@ -458,10 +493,10 @@ mod tests {
     }
 
     #[test]
-    fn a_chance_is_plotted_in_percent_and_everything_else_in_counts() {
+    fn an_advantage_is_plotted_as_a_lead_and_everything_else_in_counts() {
         for series in GraphSeries::ALL {
             let expected = match series {
-                GraphSeries::WinChance => ValueAxis::Percent,
+                GraphSeries::Advantage => ValueAxis::Lead,
                 _ => ValueAxis::Counts,
             };
             assert_eq!(series.axis(), expected, "{series:?}");
@@ -469,14 +504,29 @@ mod tests {
     }
 
     #[test]
-    fn only_a_chance_of_winning_says_why_its_opening_is_blank() {
+    fn only_an_advantage_says_why_its_opening_is_blank() {
         for series in GraphSeries::ALL {
             assert_eq!(
                 series.blank_label().is_some(),
-                series == GraphSeries::WinChance,
+                series == GraphSeries::Advantage,
                 "{series:?}"
             );
         }
+    }
+
+    #[test]
+    fn an_advantage_is_the_first_players_chance_less_the_seconds() {
+        let line = |values: Vec<f32>| GraphLineView {
+            label: String::new(),
+            color: Color32::WHITE,
+            values,
+        };
+        let gap = lead(
+            &line(vec![f32::NAN, 60.0, 25.0, 50.0]),
+            &line(vec![f32::NAN, 40.0, 75.0, 50.0]),
+        );
+        assert!(gap[0].is_nan());
+        assert_eq!(gap[1..], [0.2, -0.5, 0.0]);
     }
 
     #[test]
