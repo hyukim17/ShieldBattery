@@ -757,17 +757,16 @@ fn graphs_view(knobs: &Knobs, request: GraphRequest, game_secs: u64) -> GraphsVi
     }
 }
 
-/// The graphs panel's view of a game's advantage: each player's chance of winning, which the panel
-/// plots as one line between them. Only a game of two players has one: any other game gets the
-/// panel's reason why not.
+/// The graphs panel's view of a game's advantage: the first player's lead in bases, which the
+/// panel plots as one line, and the second player's line for their name and color. Only a game of
+/// two players has one: any other game gets the panel's reason why not.
 fn advantage_view(knobs: &Knobs, game_secs: u64) -> GraphsView {
     let lines = match knobs.player_count() == 2 && !knobs.has_teams() {
         true => {
             let points = GRAPH_POINTS.min(game_secs as usize + 1).max(2);
-            let chances: Vec<f32> = (0..points)
+            let lead: Vec<f32> = (0..points)
                 .map(|point| {
-                    let t = game_secs as f64 * point as f64 / (points - 1) as f64;
-                    fake_win_chance(knobs, t)
+                    fake_lead(knobs, game_secs as f64 * point as f64 / (points - 1) as f64)
                 })
                 .collect();
             (0..2)
@@ -775,8 +774,8 @@ fn advantage_view(knobs: &Knobs, game_secs: u64) -> GraphsView {
                     label: player_name(knobs, index),
                     color: overlay_ui::kit::theme::player_color(index),
                     values: match index {
-                        0 => chances.clone(),
-                        _ => chances.iter().map(|chance| 100.0 - chance).collect(),
+                        0 => lead.clone(),
+                        _ => Vec::new(),
                     },
                 })
                 .collect()
@@ -793,30 +792,36 @@ fn advantage_view(knobs: &Knobs, game_secs: u64) -> GraphsView {
     }
 }
 
-/// The first player's chance of beating the second at `t`, in percent, from what the fake game
-/// says their armies and workers are worth; no value (NaN) before the matchup's reading begins, or
+/// How many bases the first player is ahead of the second at `t`, from what the fake game says
+/// their armies and workers are worth; no value (NaN) before the matchup's reading begins, or
 /// while a race is still a random pick.
-fn fake_win_chance(knobs: &Knobs, t: f64) -> f32 {
-    let side = |index: usize| {
-        let race = knobs.race(index);
-        let (minerals, gas) = army(index, t);
-        let (workers, _) = workers(index, t);
-        let started_with = match race {
-            RaceView::Zerg => 650.0,
-            _ => 600.0,
-        };
-        advantage::Side {
-            race,
-            owned: started_with + minerals as f32 + gas as f32 / 2.0 + 50.0 * workers as f32,
-            bank: 0.0,
-            tiles_seen: 0,
-            minerals_left: 0.0,
-            workers,
-            army_supply: supply(knobs, index, t).0.saturating_sub(workers) as f32,
-        }
+fn fake_lead(knobs: &Knobs, t: f64) -> f32 {
+    advantage::lead_in_bases(
+        (t / 60.0) as f32,
+        fake_side(knobs, 0, t),
+        fake_side(knobs, 1, t),
+    )
+    .unwrap_or(f32::NAN)
+}
+
+/// Player `index`'s side at `t`, from what the fake game says their armies and workers are worth.
+fn fake_side(knobs: &Knobs, index: usize, t: f64) -> advantage::Side {
+    let race = knobs.race(index);
+    let (minerals, gas) = army(index, t);
+    let (workers, _) = workers(index, t);
+    let started_with = match race {
+        RaceView::Zerg => 650.0,
+        _ => 600.0,
     };
-    advantage::win_chance((t / 60.0) as f32, side(0), side(1))
-        .map_or(f32::NAN, |chance| chance * 100.0)
+    advantage::Side {
+        race,
+        owned: started_with + minerals as f32 + gas as f32 / 2.0 + 50.0 * workers as f32,
+        bank: 0.0,
+        tiles_seen: 0,
+        minerals_left: 0.0,
+        workers,
+        army_supply: supply(knobs, index, t).0.saturating_sub(workers) as f32,
+    }
 }
 
 /// One line's samples, summed over the players it is a line for and evenly spaced over the whole

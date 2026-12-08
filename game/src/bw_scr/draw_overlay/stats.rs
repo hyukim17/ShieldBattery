@@ -945,9 +945,10 @@ fn build_graphs_view(
     }
 }
 
-/// Builds the graphs panel's view of a game's advantage: each player's chance of winning, which the
-/// panel plots as one line between them. Only a game of one player against one other has one: any
-/// other game gets the panel's reason why not.
+/// Builds the graphs panel's view of a game's advantage: how many bases the first player is ahead
+/// of the second, which the panel plots as one line, and the second player's line for their name
+/// and color. Only a game of one player against one other has one: any other game gets the panel's
+/// reason why not.
 fn build_advantage_view(players: &[StatsPlayer], stats: Option<&StatsAsOf<'_>>) -> GraphsView {
     let pair = match players {
         [first, second] if first.team != second.team => Some([first, second]),
@@ -956,12 +957,12 @@ fn build_advantage_view(players: &[StatsPlayer], stats: Option<&StatsAsOf<'_>>) 
     let (lines, gap) = match pair {
         Some(pair) => {
             let sides = pair.map(|player| (player.player_id, player.race));
-            let chances = stats
-                .map(|stats| stats.win_chance_series(sides, GRAPH_POINTS))
+            let lead = stats
+                .map(|stats| stats.advantage_series(sides, GRAPH_POINTS))
                 .unwrap_or_default();
             let lines = pair
                 .into_iter()
-                .zip(chances)
+                .zip([lead, Vec::new()])
                 .map(|(player, values)| GraphLineView {
                     label: player.name.clone(),
                     color: player.color,

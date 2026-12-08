@@ -1,4 +1,5 @@
-//! Who is ahead in a one-on-one game, read as each player's chance of winning it.
+//! Who is ahead in a one-on-one game, read as each player's chance of winning it, and how many
+//! bases that lead is worth.
 //!
 //! A player's standing is one number, their score: what everything they own and are making cost,
 //! less what they started the game with, with gas at half the worth of minerals, plus part of their
@@ -336,25 +337,73 @@ fn scaled_gap(mine: f32, theirs: f32) -> f32 {
     (mine - theirs) / (mine + theirs).max(1.0).powf(SIZE_POWER)
 }
 
-/// The chance, from 0 to 1, that `player` beats `opponent`, `minutes` into the game.
+/// The log odds of `player` beating `opponent`, `minutes` into the game: `ln(p / (1 - p))` for their
+/// chance `p` of winning.
 ///
 /// `None` while either race is a random pick still to resolve, before the matchup's reading begins,
 /// or where the two scores do not add up to anything to measure a gap against, which only a game
 /// in its first seconds comes near.
-pub fn win_chance(minutes: f32, player: Side, opponent: Side) -> Option<f32> {
+pub fn log_odds(minutes: f32, player: Side, opponent: Side) -> Option<f32> {
     let (curve, way) = matchup(player.race, opponent.race)?;
     let (score, opponent_score) = (player.score(minutes)?, opponent.score(minutes)?);
     if minutes < curve.reads_from || score + opponent_score <= 0.0 {
         return None;
     }
-    let log_odds = at_minutes(&CURVE_MINUTES, &curve.slope, minutes)
-        * scaled_gap(score, opponent_score)
-        + way * at_minutes(&CURVE_MINUTES, &curve.offset, minutes)
-        + curve.minerals_left
-            * ramp(minutes, MINERALS_LEFT_GROWS)
-            * scaled_gap(player.minerals_left, opponent.minerals_left)
-        + curve.counts.log_odds(minutes, way, &player, &opponent);
-    Some(1.0 / (1.0 + (-log_odds).exp()))
+    Some(
+        at_minutes(&CURVE_MINUTES, &curve.slope, minutes) * scaled_gap(score, opponent_score)
+            + way * at_minutes(&CURVE_MINUTES, &curve.offset, minutes)
+            + curve.minerals_left
+                * ramp(minutes, MINERALS_LEFT_GROWS)
+                * scaled_gap(player.minerals_left, opponent.minerals_left)
+            + curve.counts.log_odds(minutes, way, &player, &opponent),
+    )
+}
+
+/// The workers a base counts: one on each of its 8 mineral fields and 3 on its gas.
+const BASE_WORKERS: u32 = 11;
+
+/// The minerals a fresh base's 8 fields hold, 1,500 each.
+const BASE_MINERALS_LEFT: f32 = 12_000.0;
+
+/// What a base costs a player of `race`, workers and all, counted as a score counts it: its town
+/// hall and gas building (a Hatchery and Extractor each with the Drone it was) and
+/// [`BASE_WORKERS`] workers at 50 each.
+fn base_cost(race: RaceView) -> Option<f32> {
+    let workers = BASE_WORKERS as f32 * 50.0;
+    match race {
+        RaceView::Zerg => Some(300.0 + 50.0 + 25.0 + 50.0 + workers),
+        RaceView::Terran => Some(400.0 + 100.0 + workers),
+        RaceView::Protoss => Some(400.0 + 75.0 + workers),
+        RaceView::Random => None,
+    }
+}
+
+/// `side` with one more established base: its town hall, gas building and [`BASE_WORKERS`] workers
+/// at cost, those workers counted, and a fresh base's minerals left to mine.
+fn with_base(side: Side) -> Option<Side> {
+    Some(Side {
+        owned: side.owned + base_cost(side.race)?,
+        workers: side.workers + BASE_WORKERS,
+        minerals_left: side.minerals_left + BASE_MINERALS_LEFT,
+        ..side
+    })
+}
+
+/// How many bases `first` is ahead of `second`, `minutes` into the game, behind where negative:
+/// their log odds of winning over what one more established base ([`with_base`]) would add to the
+/// trailing player's. A lead of one base is one the trailing player would close with one more base
+/// of their own, so two players alike but for one base are a base apart exactly. `None` where
+/// [`log_odds`] reads nothing, and where one more base would not raise the trailing player's log
+/// odds, which the curves' weights make no game come near.
+pub fn lead_in_bases(minutes: f32, first: Side, second: Side) -> Option<f32> {
+    let lead = log_odds(minutes, first, second)?;
+    let (trailing, leading) = match lead >= 0.0 {
+        true => (second, first),
+        false => (first, second),
+    };
+    // A player's log odds are the other's negated, so the trailing player's stand at -|lead|.
+    let base = log_odds(minutes, with_base(trailing)?, leading)? + lead.abs();
+    (base > 0.0).then(|| lead / base)
 }
 
 #[cfg(test)]
@@ -362,6 +411,13 @@ mod tests {
     use super::*;
 
     const RACES: [RaceView; 3] = [RaceView::Zerg, RaceView::Terran, RaceView::Protoss];
+
+    /// The chance, from 0 to 1, that `player` beats `opponent`: what [`log_odds`] says, as the
+    /// chance it is.
+    fn win_chance(minutes: f32, player: Side, opponent: Side) -> Option<f32> {
+        let log_odds = log_odds(minutes, player, opponent)?;
+        Some(1.0 / (1.0 + (-log_odds).exp()))
+    }
 
     fn close(left: f32, right: f32) -> bool {
         (left - right).abs() < 1e-5
@@ -387,6 +443,80 @@ mod tests {
             army_supply: army,
             ..side(race, score)
         }
+    }
+
+    #[test]
+    fn two_players_alike_but_for_a_base_are_one_base_apart() {
+        for race in RACES {
+            let trailing = Side {
+                minerals_left: 9000.0,
+                ..side_with(race, 7000.0, 35, 30.0)
+            };
+            let leading = with_base(trailing).unwrap();
+            for minutes in [6.0, 11.0, 18.0] {
+                let ahead = lead_in_bases(minutes, leading, trailing).unwrap();
+                let behind = lead_in_bases(minutes, trailing, leading).unwrap();
+                assert!(close(ahead, 1.0), "{race:?} at {minutes}: {ahead}");
+                assert!(close(behind, -1.0), "{race:?} at {minutes}: {behind}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_base_costs_its_hall_gas_building_and_workers() {
+        assert_eq!(
+            base_cost(RaceView::Zerg),
+            Some(300.0 + 50.0 + 25.0 + 50.0 + 550.0)
+        );
+        assert_eq!(base_cost(RaceView::Terran), Some(400.0 + 100.0 + 550.0));
+        assert_eq!(base_cost(RaceView::Protoss), Some(400.0 + 75.0 + 550.0));
+        assert_eq!(base_cost(RaceView::Random), None);
+    }
+
+    #[test]
+    fn between_two_races_a_lead_in_bases_is_the_others_negated() {
+        let zerg = Side {
+            minerals_left: 9000.0,
+            ..side_with(RaceView::Zerg, 7600.0, 38, 26.0)
+        };
+        let terran = Side {
+            minerals_left: 7000.0,
+            ..side_with(RaceView::Terran, 7000.0, 44, 30.0)
+        };
+        for minutes in [6.0, 11.0, 18.0] {
+            let zergs = lead_in_bases(minutes, zerg, terran).unwrap();
+            let terrans = lead_in_bases(minutes, terran, zerg).unwrap();
+            assert!(
+                close(zergs, -terrans),
+                "at {minutes}: {zergs} and {terrans}"
+            );
+            // The lead over what one more base would bring whoever trails, as log odds count both.
+            let lead = log_odds(minutes, zerg, terran).unwrap();
+            let (trailing, leading) = if lead >= 0.0 {
+                (terran, zerg)
+            } else {
+                (zerg, terran)
+            };
+            let base = log_odds(minutes, with_base(trailing).unwrap(), leading).unwrap()
+                - log_odds(minutes, trailing, leading).unwrap();
+            assert!(
+                close(zergs, lead / base),
+                "at {minutes}: {zergs} against {}",
+                lead / base
+            );
+        }
+    }
+
+    #[test]
+    fn a_base_counts_for_less_as_a_game_grows() {
+        let worth = |minutes: f32, score: f32, workers: u32| {
+            let zerg = side_with(RaceView::Zerg, score, workers, 20.0);
+            let terran = side_with(RaceView::Terran, score, workers, 20.0);
+            log_odds(minutes, with_base(zerg).unwrap(), terran).unwrap()
+                - log_odds(minutes, zerg, terran).unwrap()
+        };
+        let (early, late) = (worth(6.0, 4500.0, 24), worth(16.0, 16_000.0, 50));
+        assert!(early > late && late > 0.0, "{early} then {late}");
     }
 
     #[test]

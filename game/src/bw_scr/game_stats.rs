@@ -679,7 +679,7 @@ impl<'a> StatsAsOf<'a> {
     /// samples are sparse over takes up the time it lasted.
     ///
     /// An advantage is not one player's to plot: it is two players' together, read off their
-    /// chances by [`win_chance_series`](Self::win_chance_series), and nothing is read for it here.
+    /// lead by [`advantage_series`](Self::advantage_series), and nothing is read for it here.
     pub fn series(&self, player: u8, series: GraphSeries, points: usize) -> Vec<f32> {
         if player as usize >= MAX_PLAYERS || series == GraphSeries::Advantage {
             return Vec::new();
@@ -689,22 +689,21 @@ impl<'a> StatsAsOf<'a> {
             .collect()
     }
 
-    /// Two players' chances of beating each other, in percent, read at the same moments
+    /// How many bases the first of two players is ahead of the second
+    /// ([`advantage::lead_in_bases`]), behind where negative, read at the same moments
     /// [`series`](Self::series) reads one player's history at. No value (NaN, which the plot leaves
-    /// blank) before the matchup's reading begins (see [`advantage::win_chance`]), and wherever a
-    /// race is not yet known to read it by.
-    pub fn win_chance_series(&self, players: [(u8, RaceView); 2], points: usize) -> [Vec<f32>; 2] {
+    /// blank) before the matchup's reading begins, and wherever a race is not yet known to read it
+    /// by.
+    pub fn advantage_series(&self, players: [(u8, RaceView); 2], points: usize) -> Vec<f32> {
         if players
             .iter()
             .any(|&(player, _)| player as usize >= MAX_PLAYERS)
         {
-            return Default::default();
+            return Vec::new();
         }
-        let chances: Vec<f32> = thinned(self.rows, points)
-            .map(|index| win_chance_at(&self.rows[index], players))
-            .collect();
-        let others = chances.iter().map(|chance| 100.0 - chance).collect();
-        [chances, others]
+        thinned(self.rows, points)
+            .map(|index| lead_at(&self.rows[index], players))
+            .collect()
     }
 
     /// How far past the point before it the last point of a [`series`](Self::series) no more than
@@ -799,13 +798,16 @@ fn graph_stride(span: u64, points: usize) -> u64 {
     stride
 }
 
-/// The first of two players' chance of beating the second in `row`, in percent: no value (NaN)
-/// before the matchup's reading begins, and wherever either race is not yet known.
-fn win_chance_at(
-    row: &SampleRow,
-    [(first, first_race), (second, second_race)]: [(u8, RaceView); 2],
-) -> f32 {
-    let side = |player: u8, race: RaceView| {
+/// How many bases the first of two players is ahead of the second in `row`: no value (NaN) before
+/// the matchup's reading begins, and wherever either race is not yet known.
+fn lead_at(row: &SampleRow, players: [(u8, RaceView); 2]) -> f32 {
+    let [first, second] = sides_at(row, players);
+    advantage::lead_in_bases(advantage::minutes(row.frame), first, second).unwrap_or(f32::NAN)
+}
+
+/// Two players' sides as `row` samples them, in the order given.
+fn sides_at(row: &SampleRow, players: [(u8, RaceView); 2]) -> [advantage::Side; 2] {
+    players.map(|(player, race)| {
         let sample = &row.players[player as usize];
         let value = |minerals: u32, gas: u32| minerals as f32 + gas as f32 / 2.0;
         advantage::Side {
@@ -817,13 +819,7 @@ fn win_chance_at(
             workers: sample.workers,
             army_supply: sample.army_supply_halves as f32 / 2.0,
         }
-    };
-    advantage::win_chance(
-        advantage::minutes(row.frame),
-        side(first, first_race),
-        side(second, second_race),
-    )
-    .map_or(f32::NAN, |chance| chance * 100.0)
+    })
 }
 
 /// What one player's sample in `rows[index]` is worth on a plot of `series`.
@@ -838,7 +834,7 @@ fn value_at(rows: &[SampleRow], index: usize, player: usize, series: GraphSeries
         GraphSeries::Supply => sample.supply_used as f32,
         GraphSeries::Workers => sample.workers as f32,
         GraphSeries::Kills => sample.units_killed as f32,
-        // Two players' together, which `series` reads none of: see `win_chance_series`.
+        // Two players' together, which `series` reads none of: see `advantage_series`.
         GraphSeries::Advantage => f32::NAN,
     }
 }
@@ -1966,7 +1962,7 @@ mod tests {
     }
 
     #[test]
-    fn win_chances_are_blank_until_the_reading_begins_and_make_a_hundred_together() {
+    fn a_lead_is_blank_until_the_reading_begins() {
         let units = FakeUnits::standard();
         let mut stats = GameStats::new();
         // Two terrans past their start, a barracks each, one of them a marine ahead.
@@ -1994,19 +1990,9 @@ mod tests {
             stats.apply(game(frame), Resimulation::Identical, &units);
         }
         let players = [(0, RaceView::Terran), (1, RaceView::Terran)];
-        let [ahead, behind] = stats.as_of(u32::MAX).win_chance_series(players, 1000);
-        assert!(ahead.first().unwrap().is_nan() && behind.first().unwrap().is_nan());
-        assert!(*ahead.last().unwrap() > 50.0);
-        let read: Vec<(&f32, &f32)> = ahead
-            .iter()
-            .zip(&behind)
-            .filter(|(one, _)| !one.is_nan())
-            .collect();
-        assert!(!read.is_empty());
-        assert!(
-            read.iter()
-                .all(|(one, other)| (*one + *other - 100.0).abs() < 1e-3)
-        );
+        let lead = stats.as_of(u32::MAX).advantage_series(players, 1000);
+        assert!(lead.first().unwrap().is_nan());
+        assert!(*lead.last().unwrap() > 0.0, "{lead:?}");
         assert!(
             stats
                 .as_of(u32::MAX)
@@ -2104,20 +2090,21 @@ mod tests {
         }
         let players = [(0, RaceView::Terran), (1, RaceView::Terran)];
         let rows = (last / SECOND + 1) as usize;
-        let [richer, poorer] = stats.as_of(u32::MAX).win_chance_series(players, rows);
+        let richer = stats.as_of(u32::MAX).advantage_series(players, rows);
         assert_eq!(richer.len(), rows);
         // One point a sample, so point `i` is frame `i * SECOND`.
         let minutes = |point: usize| advantage::minutes(point as u32 * SECOND);
-        for (point, (&one, &other)) in richer.iter().zip(&poorer).enumerate() {
-            if one.is_nan() {
-                continue;
-            }
-            assert!((one + other - 100.0).abs() < 1e-3, "{one} + {other}");
-            if minutes(point) <= 8.0 {
-                assert_eq!(one, 50.0, "at {} minutes", minutes(point));
+        for (point, &lead) in richer.iter().enumerate() {
+            if minutes(point) <= 8.0 && !lead.is_nan() {
+                assert_eq!(lead, 0.0, "at {} minutes", minutes(point));
             }
         }
-        assert!(*richer.last().unwrap() > 55.0, "{richer:?}");
+        assert!(*richer.last().unwrap() > 0.0, "{richer:?}");
+        // And by a real margin: past a 55% chance, as the same row's log odds read it.
+        let last = stats.as_of(u32::MAX).rows.last().unwrap();
+        let [first, second] = sides_at(last, players);
+        let log_odds = advantage::log_odds(advantage::minutes(last.frame), first, second).unwrap();
+        assert!(log_odds > (55f32 / 45.0).ln(), "{log_odds}");
     }
 
     #[test]
@@ -2165,18 +2152,15 @@ mod tests {
         }
         let players = [(0, RaceView::Terran), (1, RaceView::Terran)];
         let rows = (last / SECOND + 1) as usize;
-        let [armed, other] = stats.as_of(u32::MAX).win_chance_series(players, rows);
+        let armed = stats.as_of(u32::MAX).advantage_series(players, rows);
         assert_eq!(armed.len(), rows);
         // One point a sample, so point `i` is frame `i * SECOND`.
         let minutes = |point: usize| advantage::minutes(point as u32 * SECOND);
-        for (point, (&one, &two)) in armed.iter().zip(&other).enumerate() {
+        for (point, &lead) in armed.iter().enumerate() {
             if minutes(point) < 5.0 {
-                assert!(one.is_nan(), "at {} minutes", minutes(point));
+                assert!(lead.is_nan(), "at {} minutes", minutes(point));
             } else {
-                assert!(
-                    one > 50.0 && (one + two - 100.0).abs() < 1e-3,
-                    "{one} + {two}"
-                );
+                assert!(lead > 0.0, "{lead} at {} minutes", minutes(point));
             }
         }
     }

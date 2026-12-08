@@ -58,13 +58,13 @@ pub(crate) fn fits(top: f32, floor: f32) -> bool {
 /// that came from.
 #[derive(Copy, Clone, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
 pub enum GraphSeries {
-    /// How far the first of a one-on-one game's two players is ahead: their chance of winning less
-    /// the other's, read off everything each owns, their bank and their sight of the map (see
-    /// [`crate::observer::advantage`]), from -1 to 1. One line rather than two: the two players'
-    /// chances always make one together, so either line is the other upside down. The host hands
-    /// over each player's chance in percent as a line of its own, the first the one plotted above
-    /// zero, and the panel plots the gap between them, filled to zero in the color of whoever is
-    /// ahead.
+    /// How far ahead the first of a one-on-one game's two players is, in bases, read off everything
+    /// each owns, their bank and their sight of the map
+    /// ([`crate::observer::advantage::lead_in_bases`]): "up a base" is a lead one more base for the
+    /// trailing player would close. One line rather than two, since either player's lead is the
+    /// other's negated. The host hands over the first player's lead as their line's values and the
+    /// second player's line, with no values, for their name and color, and the panel plots the lead
+    /// filled to zero in the color of whoever is ahead.
     Advantage,
     /// What each player's standing army cost to build, in minerals and gas together.
     #[default]
@@ -117,7 +117,7 @@ impl GraphSeries {
 
     /// What the plot says over a stretch of the game this series has no value for, where it has
     /// one: an advantage is not read in the opening, which nothing about the game says enough
-    /// about yet (see [`crate::observer::advantage::win_chance`]).
+    /// about yet (see [`crate::observer::advantage::log_odds`]).
     fn blank_label(self) -> Option<String> {
         match self {
             GraphSeries::Advantage => Some(tr!("observer.advantageTooEarly", "Too early to call")),
@@ -307,19 +307,27 @@ fn draw_panel(
         draw_note(ui, &gap.text(), size);
         return (picked, None);
     }
+    let bases = |lead: f32| {
+        tr!(
+            "observer.advantageBases",
+            "{{count}} bases",
+            count = format!("{:.1}", lead.abs())
+        )
+    };
     let advantage = match (view.series, view.lines.as_slice()) {
-        (GraphSeries::Advantage, [first, second]) => Some((first, second, lead(first, second))),
+        (GraphSeries::Advantage, [first, second]) => Some((first, second)),
         _ => None,
     };
     let series: Vec<Series<'_>> = match &advantage {
-        Some((first, second, values)) => vec![Series {
+        Some((first, second)) => vec![Series {
             label: &first.label,
             color: first.color,
-            values,
+            values: &first.values,
             // The two sides' washes lie on either side of zero and never overlap, and fill the
             // plot with the color of whoever is ahead.
             filled: true,
             below: Some((&second.label, second.color)),
+            reading: Some(&bases),
         }],
         None => view
             .lines
@@ -333,6 +341,7 @@ fn draw_panel(
                 // color alone.
                 filled: false,
                 below: None,
+                reading: None,
             })
             .collect(),
     };
@@ -347,18 +356,6 @@ fn draw_panel(
         None
     };
     (picked, seek_secs)
-}
-
-/// The first line's lead over the second, sample by sample: an advantage's one line, from each
-/// player's chance of winning in percent, as a share from -1 to 1. No value (NaN) wherever either
-/// has none.
-fn lead(first: &GraphLineView, second: &GraphLineView) -> Vec<f32> {
-    first
-        .values
-        .iter()
-        .zip(&second.values)
-        .map(|(first, second)| (first - second) / 100.0)
-        .collect()
 }
 
 /// Says `note` in the room the plot would have taken, so the panel keeps its height and its tabs
@@ -512,21 +509,6 @@ mod tests {
                 "{series:?}"
             );
         }
-    }
-
-    #[test]
-    fn an_advantage_is_the_first_players_chance_less_the_seconds() {
-        let line = |values: Vec<f32>| GraphLineView {
-            label: String::new(),
-            color: Color32::WHITE,
-            values,
-        };
-        let gap = lead(
-            &line(vec![f32::NAN, 60.0, 25.0, 50.0]),
-            &line(vec![f32::NAN, 40.0, 75.0, 50.0]),
-        );
-        assert!(gap[0].is_nan());
-        assert_eq!(gap[1..], [0.2, -0.5, 0.0]);
     }
 
     #[test]

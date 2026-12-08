@@ -331,6 +331,7 @@ fn plot_panel(ui: &mut Ui) {
                 values: &minerals,
                 filled: true,
                 below: None,
+                reading: None,
             },
             Series {
                 label: "gas",
@@ -338,6 +339,7 @@ fn plot_panel(ui: &mut Ui) {
                 values: &gas,
                 filled: false,
                 below: None,
+                reading: None,
             },
             Series {
                 label: "army",
@@ -345,6 +347,7 @@ fn plot_panel(ui: &mut Ui) {
                 values: &army,
                 filled: false,
                 below: None,
+                reading: None,
             },
         ],
         vec2(ui.available_width(), 170.0),

@@ -47,6 +47,10 @@ const PROGRESS_HEIGHT: f32 = 6.0;
 /// Height of a two-sided share bar, which has to carry a label-sized gap between its halves.
 const SHARE_HEIGHT: f32 = 10.0;
 
+/// How far a lead axis runs either side of even: at least the first, and further by whole units as
+/// far as the second for a plot whose lead goes past it. A lead past the second leaves the plot.
+const LEAD_LIMITS: (f32, f32) = (2.0, 4.0);
+
 /// What a plot's value axis runs over.
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
 pub enum ValueAxis {
@@ -56,26 +60,28 @@ pub enum ValueAxis {
     /// axis's middle line is then 50%, which is the one reading a chance is told apart by, and a
     /// scale that moved with the peak would move it.
     Percent,
-    /// From -1 to 1 around an even 0, for one side's lead over another: the first's chance less the
-    /// second's. Fixed for the reason a chance is: the middle line is then the even point.
+    /// Evenly either side of 0, for one side's lead over another: 2 either way, or the whole unit at
+    /// or above the largest lead plotted up to 4. Symmetric for the reason a chance's axis is
+    /// fixed: the middle line is then the even point.
     Lead,
 }
 
 impl ValueAxis {
-    /// The value at the top of the axis, for a plot whose highest value is `peak`.
+    /// The value at the top of the axis, for a plot whose largest value, either side of 0, is
+    /// `peak`.
     fn top(self, peak: f32) -> f32 {
         match self {
             ValueAxis::Counts => nice_ceiling(peak),
             ValueAxis::Percent => 100.0,
-            ValueAxis::Lead => 1.0,
+            ValueAxis::Lead => peak.ceil().clamp(LEAD_LIMITS.0, LEAD_LIMITS.1),
         }
     }
 
-    /// The value at the bottom of the axis.
-    fn bottom(self) -> f32 {
+    /// The value at the bottom of the axis, for a plot whose largest value is `peak`.
+    fn bottom(self, peak: f32) -> f32 {
         match self {
             ValueAxis::Counts | ValueAxis::Percent => 0.0,
-            ValueAxis::Lead => -1.0,
+            ValueAxis::Lead => -self.top(peak),
         }
     }
 
@@ -91,13 +97,12 @@ impl ValueAxis {
     /// How a value read off a plot is written in the hover card. A chance is written no nearer
     /// certain than 1% or 99%: the curves a chance comes from only approach either end, so 0% or
     /// 100% would claim a certainty no reading has. A lead is written as its size, the card naming
-    /// whose it is, and for the same reason no nearer certain than 0.98, the lead of a 99% chance
-    /// over a 1% one. The line is still drawn where the value is.
+    /// whose it is. The line is still drawn where the value is.
     fn reading(self, value: f32) -> String {
         match self {
             ValueAxis::Counts => short_number(value),
             ValueAxis::Percent => format!("{:.0}%", value.clamp(1.0, 99.0)),
-            ValueAxis::Lead => format!("{:.2}", value.abs().min(0.98)),
+            ValueAxis::Lead => format!("{:.1}", value.abs()),
         }
     }
 }
@@ -140,6 +145,9 @@ pub struct Series<'a> {
     /// is everywhere else: below zero the line is theirs, drawn in their color, and the hover card
     /// names them with the size of their lead.
     pub below: Option<(&'a str, Color32)>,
+    /// How the hover card writes one of this series' values, where not as its axis does: a lead
+    /// with the word for what it counts, whose place and form a translation decides.
+    pub reading: Option<&'a dyn Fn(f32) -> String>,
 }
 
 impl Series<'_> {
@@ -277,10 +285,10 @@ fn draw_line_plot(
 
     let peak = series
         .iter()
-        .flat_map(|line| line.values.iter().copied())
+        .flat_map(|line| line.values.iter().map(|value| value.abs()))
         .fold(0.0f32, f32::max);
     let top_value = axis.top(peak);
-    let bottom_value = axis.bottom();
+    let bottom_value = axis.bottom(peak);
     let label_spec = text::numeral(11.0).with_color(theme::TEXT_DIM);
     for (fraction, value) in [
         (0.0f32, top_value),
@@ -344,6 +352,10 @@ fn draw_line_plot(
         ));
     }
 
+    // A line past the axis's ends leaves the plot, where its wash runs on to the edge: a lead too
+    // big to show stays a lead, with no flat line along the edge to pass for a reading.
+    // Clipped half a line outside the plot, so a line lying along an edge keeps its whole stroke.
+    let clipped = ui.painter_at(plot.expand(LINE_WIDTH_NEAR * 0.5));
     for (slot, line) in series.iter().enumerate() {
         let width = match hover.as_ref().is_some_and(|hover| hover.is_nearest(slot)) {
             true => LINE_WIDTH_NEAR,
@@ -355,7 +367,7 @@ fn draw_line_plot(
                 .map(|index| {
                     pos2(
                         sample_x(plot, sample_fraction(index, line.values.len(), last_step)),
-                        sample_y(plot, line.values[index], scale),
+                        value_y(plot, line.values[index], scale),
                     )
                 })
                 .collect();
@@ -365,23 +377,20 @@ fn draw_line_plot(
             match line.below {
                 Some((_, below_color)) => {
                     // Each piece lies wholly on its side of zero, so the washes never overlap.
-                    let zero = sample_y(plot, 0.0, scale);
+                    let zero = value_y(plot, 0.0, scale);
                     for (piece, above) in split_at_zero(&points, values, zero) {
                         let color = if above { line.color } else { below_color };
                         if line.filled {
-                            ui.painter().add(area_under(&piece, zero, color));
+                            clipped.add(area_under(&piece, zero, color));
                         }
-                        ui.painter()
-                            .add(Shape::line(piece, Stroke::new(width, color)));
+                        clipped.add(Shape::line(piece, Stroke::new(width, color)));
                     }
                 }
                 None => {
                     if line.filled {
-                        ui.painter()
-                            .add(area_under(&points, plot.bottom(), line.color));
+                        clipped.add(area_under(&points, plot.bottom(), line.color));
                     }
-                    ui.painter()
-                        .add(Shape::line(points, Stroke::new(width, line.color)));
+                    clipped.add(Shape::line(points, Stroke::new(width, line.color)));
                 }
             }
         }
@@ -423,6 +432,11 @@ fn draw_line_plot(
 
     if let Some(hover) = &hover {
         for (slot, reading) in hover.readings.iter().enumerate() {
+            // A reading past the axis's ends has no place on the plot: its line has left it, and a
+            // dot on the edge would read as the edge's value. The card still gives it.
+            if !(bottom_value..=top_value).contains(&reading.value) {
+                continue;
+            }
             let radius = match hover.nearest == Some(slot) {
                 true => SAMPLE_DOT_NEAR,
                 false => SAMPLE_DOT,
@@ -579,7 +593,7 @@ fn hover_card(
                         .galley(ui, label),
                     text::numeral(12.0)
                         .with_color(color)
-                        .galley(ui, &axis.reading(*value)),
+                        .galley(ui, &reading(axis, *value, line.reading)),
                 )
             })
             .collect();
@@ -635,6 +649,14 @@ fn hover_card(
             );
         }
     });
+}
+
+/// A reading as the hover card writes it: `axis`'s way, then `unit` after it where there is one.
+fn reading(axis: ValueAxis, value: f32, written: Option<&dyn Fn(f32) -> String>) -> String {
+    match written {
+        Some(write) => write(value),
+        None => axis.reading(value),
+    }
 }
 
 /// Which of `count` samples spread across `plot` (see [`sample_fraction`]) is drawn nearest
@@ -866,10 +888,16 @@ fn sample_x(rect: Rect, along: f32) -> f32 {
 }
 
 /// Where a value sits in a rect scaled from the first of `scale` at its bottom to the second at its
-/// top.
+/// top, held to the rect.
 fn sample_y(rect: Rect, value: f32, (bottom, top): (f32, f32)) -> f32 {
+    value_y(rect, value.clamp(bottom, top), (bottom, top))
+}
+
+/// Where a value sits on the same scale, past the rect's edges for a value past its ends: a line
+/// drawn through it leaves the rect there, cut by a painter clipped to it.
+fn value_y(rect: Rect, value: f32, (bottom, top): (f32, f32)) -> f32 {
     let range = (top - bottom).max(f32::MIN_POSITIVE);
-    rect.bottom() - rect.height() * ((value - bottom) / range).clamp(0.0, 1.0)
+    rect.bottom() - rect.height() * (value - bottom) / range
 }
 
 /// Cuts a line of `points`, plotting `values`, where it crosses zero, which is drawn at `zero_y`:
@@ -998,6 +1026,7 @@ mod tests {
                 values,
                 filled: false,
                 below: None,
+                reading: None,
             }
         }
         assert_eq!(blank_spans(&[series(&early)], 5), vec![0..3]);
@@ -1079,26 +1108,36 @@ mod tests {
     }
 
     #[test]
-    fn a_lead_axis_runs_from_minus_one_to_one_around_an_even_zero() {
-        assert_eq!(ValueAxis::Lead.top(0.37), 1.0);
-        assert_eq!(ValueAxis::Lead.bottom(), -1.0);
-        assert_eq!(ValueAxis::Counts.bottom(), 0.0);
-        assert_eq!(ValueAxis::Percent.bottom(), 0.0);
-        assert_eq!(ValueAxis::Lead.label(1.0), "1");
+    fn a_lead_axis_runs_two_either_side_of_an_even_zero() {
+        assert_eq!(ValueAxis::Lead.top(0.37), 2.0);
+        assert_eq!(ValueAxis::Lead.bottom(0.37), -2.0);
+        assert_eq!(ValueAxis::Counts.bottom(73.0), 0.0);
+        assert_eq!(ValueAxis::Percent.bottom(73.0), 0.0);
+        assert_eq!(ValueAxis::Lead.label(2.0), "2");
         assert_eq!(ValueAxis::Lead.label(0.0), "0");
-        assert_eq!(ValueAxis::Lead.label(-1.0), "-1");
-        // Zero sits halfway up a plot that runs from -1 to 1.
-        assert_eq!(sample_y(plot(), 0.0, (-1.0, 1.0)), 75.0);
-        assert_eq!(sample_y(plot(), -1.0, (-1.0, 1.0)), 150.0);
+        assert_eq!(ValueAxis::Lead.label(-2.0), "-2");
+        // Zero sits halfway up a plot that runs from -2 to 2.
+        assert_eq!(sample_y(plot(), 0.0, (-2.0, 2.0)), 75.0);
+        assert_eq!(sample_y(plot(), -2.0, (-2.0, 2.0)), 150.0);
         assert_eq!(sample_y(plot(), 50.0, (0.0, 100.0)), 75.0);
     }
 
     #[test]
-    fn a_lead_read_off_a_plot_is_its_size_and_never_certain() {
-        assert_eq!(ValueAxis::Lead.reading(0.344), "0.34");
-        assert_eq!(ValueAxis::Lead.reading(-0.344), "0.34");
-        assert_eq!(ValueAxis::Lead.reading(0.996), "0.98");
-        assert_eq!(ValueAxis::Lead.reading(-1.0), "0.98");
+    fn a_lead_read_off_a_plot_is_its_size_in_its_unit() {
+        assert_eq!(ValueAxis::Lead.reading(2.34), "2.3");
+        assert_eq!(ValueAxis::Lead.reading(-2.34), "2.3");
+        let bases = |lead: f32| format!("{:.1} bases", lead.abs());
+        assert_eq!(reading(ValueAxis::Lead, -1.47, Some(&bases)), "1.5 bases");
+        assert_eq!(reading(ValueAxis::Counts, 1200.0, None), "1.2k");
+    }
+
+    #[test]
+    fn a_lead_axis_grows_by_whole_units_past_two_and_stops_at_four() {
+        assert_eq!(ValueAxis::Lead.top(2.0), 2.0);
+        assert_eq!(ValueAxis::Lead.top(2.3), 3.0);
+        assert_eq!(ValueAxis::Lead.bottom(2.3), -3.0);
+        assert_eq!(ValueAxis::Lead.top(3.9), 4.0);
+        assert_eq!(ValueAxis::Lead.top(8.6), 4.0);
     }
 
     fn lead<'a>(values: &'a [f32]) -> Series<'a> {
@@ -1108,6 +1147,7 @@ mod tests {
             values,
             filled: false,
             below: Some(("Sorrow", Color32::GREEN)),
+            reading: None,
         }
     }
 
