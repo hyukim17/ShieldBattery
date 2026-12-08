@@ -65,11 +65,21 @@ impl ValueAxis {
         }
     }
 
-    /// How a value on this axis is written, on the axis and in the hover card.
+    /// How a value on this axis is written at the axis's marks.
     fn label(self, value: f32) -> String {
         match self {
             ValueAxis::Counts => short_number(value),
             ValueAxis::Percent => format!("{value:.0}%"),
+        }
+    }
+
+    /// How a value read off a plot is written in the hover card. A chance is written no nearer
+    /// certain than 1% or 99%: the curves a chance comes from only approach either end, so 0% or
+    /// 100% would claim a certainty no reading has. The line is still drawn where the value is.
+    fn reading(self, value: f32) -> String {
+        match self {
+            ValueAxis::Counts => short_number(value),
+            ValueAxis::Percent => format!("{:.0}%", value.clamp(1.0, 99.0)),
         }
     }
 }
@@ -481,7 +491,7 @@ fn hover_card(
                         .galley(ui, line.label),
                     text::numeral(12.0)
                         .with_color(color)
-                        .galley(ui, &axis.label(*value)),
+                        .galley(ui, &axis.reading(*value)),
                 )
             })
             .collect();
@@ -827,6 +837,16 @@ mod tests {
         assert_eq!(ValueAxis::Percent.label(50.0), "50%");
         assert_eq!(ValueAxis::Percent.label(63.6), "64%");
         assert_eq!(ValueAxis::Counts.label(1200.0), "1.2k");
+    }
+
+    #[test]
+    fn a_chance_read_off_a_plot_is_never_written_as_certain() {
+        assert_eq!(ValueAxis::Percent.reading(99.7), "99%");
+        assert_eq!(ValueAxis::Percent.reading(0.2), "1%");
+        assert_eq!(ValueAxis::Percent.reading(63.6), "64%");
+        assert_eq!(ValueAxis::Percent.label(100.0), "100%");
+        assert_eq!(ValueAxis::Percent.label(0.0), "0%");
+        assert_eq!(ValueAxis::Counts.reading(1200.0), "1.2k");
     }
 
     #[test]
