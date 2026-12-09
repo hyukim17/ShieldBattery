@@ -13,13 +13,22 @@ use crate::kit::text::{self, BodyWeight};
 use crate::kit::theme;
 use crate::kit::widgets::tooltip;
 
-/// Width kept to the left of a plot for its value axis.
-const Y_AXIS_WIDTH: f32 = 38.0;
-/// Height kept under a plot for its time axis.
-const X_AXIS_HEIGHT: f32 = 15.0;
+/// Size of the text a plot writes on and around itself: its axes' marks, its legend and a hover
+/// card's time.
+const LABEL_SIZE: f32 = 13.0;
+/// Size of the note over a stretch with nothing plotted, smaller than [`LABEL_SIZE`] because it has
+/// to fit inside that stretch, which in a long game is a thin slice of the plot.
+const NOTE_SIZE: f32 = 11.0;
+/// Size of a hover card's readings.
+const READING_SIZE: f32 = 14.0;
+/// Width kept to the left of a plot for its value axis, as wide as its widest mark at
+/// [`LABEL_SIZE`].
+const Y_AXIS_WIDTH: f32 = 42.0;
+/// Height kept under a plot for its time axis, a mark at [`LABEL_SIZE`] under a small gap.
+const X_AXIS_HEIGHT: f32 = 18.0;
 /// Height kept above a plot for its legend, which sits outside the plot so it can never land on
-/// the data it is naming.
-const LEGEND_HEIGHT: f32 = 16.0;
+/// the data it is naming: a name at [`LABEL_SIZE`].
+const LEGEND_HEIGHT: f32 = 19.0;
 /// Height kept above a plot with no legend, for the top of the value axis's highest label.
 const NO_LEGEND_HEIGHT: f32 = theme::SPACE_SM;
 /// Width of the color swatch opening each of the legend's names.
@@ -47,9 +56,12 @@ const PROGRESS_HEIGHT: f32 = 6.0;
 /// Height of a two-sided share bar, which has to carry a label-sized gap between its halves.
 const SHARE_HEIGHT: f32 = 10.0;
 
-/// How far a lead axis runs either side of even: at least the first, and further by whole units as
-/// far as the second for a plot whose lead goes past it. A lead past the second leaves the plot.
-const LEAD_LIMITS: (f32, f32) = (2.0, 4.0);
+/// The steps a lead axis grows by.
+const LEAD_STEP: f32 = 10.0;
+/// How far a lead axis runs either side of even: at least the first, and further by whole
+/// [`LEAD_STEP`]s as far as the second for a plot whose lead goes past it. A lead past the second
+/// leaves the plot.
+const LEAD_LIMITS: (f32, f32) = (10.0, 40.0);
 
 /// What a plot's value axis runs over.
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
@@ -60,9 +72,9 @@ pub enum ValueAxis {
     /// axis's middle line is then 50%, which is the one reading a chance is told apart by, and a
     /// scale that moved with the peak would move it.
     Percent,
-    /// Evenly either side of 0, for one side's lead over another: 2 either way, or the whole unit at
-    /// or above the largest lead plotted up to 4. Symmetric for the reason a chance's axis is
-    /// fixed: the middle line is then the even point.
+    /// Evenly either side of 0, for one side's lead over another in points: the whole
+    /// [`LEAD_STEP`] at or above the largest lead plotted, at least 10 and at most 40. Symmetric
+    /// for the reason a chance's axis is fixed: the middle line is then the even point.
     Lead,
 }
 
@@ -73,7 +85,9 @@ impl ValueAxis {
         match self {
             ValueAxis::Counts => nice_ceiling(peak),
             ValueAxis::Percent => 100.0,
-            ValueAxis::Lead => peak.ceil().clamp(LEAD_LIMITS.0, LEAD_LIMITS.1),
+            ValueAxis::Lead => {
+                ((peak / LEAD_STEP).ceil() * LEAD_STEP).clamp(LEAD_LIMITS.0, LEAD_LIMITS.1)
+            }
         }
     }
 
@@ -96,13 +110,13 @@ impl ValueAxis {
 
     /// How a value read off a plot is written in the hover card. A chance is written no nearer
     /// certain than 1% or 99%: the curves a chance comes from only approach either end, so 0% or
-    /// 100% would claim a certainty no reading has. A lead is written as its size, the card naming
-    /// whose it is. The line is still drawn where the value is.
+    /// 100% would claim a certainty no reading has. A lead is written as its size in whole points, the
+    /// card naming whose it is. The line is still drawn where the value is.
     fn reading(self, value: f32) -> String {
         match self {
             ValueAxis::Counts => short_number(value),
             ValueAxis::Percent => format!("{:.0}%", value.clamp(1.0, 99.0)),
-            ValueAxis::Lead => format!("{:.1}", value.abs()),
+            ValueAxis::Lead => format!("{}", value.abs().round() as i64),
         }
     }
 }
@@ -286,7 +300,7 @@ fn draw_line_plot(
         .fold(0.0f32, f32::max);
     let top_value = axis.top(peak);
     let bottom_value = axis.bottom(peak);
-    let label_spec = text::numeral(11.0).with_color(theme::TEXT_DIM);
+    let label_spec = text::numeral(LABEL_SIZE).with_color(theme::TEXT_DIM);
     for (fraction, value) in [
         (0.0f32, top_value),
         (0.5, (top_value + bottom_value) * 0.5),
@@ -325,7 +339,7 @@ fn draw_line_plot(
         ui.painter()
             .rect_filled(band, 0, theme::alpha(GREY_BLUE40, 0.35));
         if let Some(label) = blank_label {
-            let galley = text::body(11.0, BodyWeight::Regular)
+            let galley = text::body(NOTE_SIZE, BodyWeight::Regular)
                 .with_color(theme::TEXT_DIM)
                 .galley(ui, label);
             // A label wider than its stretch would read as belonging to the lines beside it.
@@ -569,7 +583,7 @@ fn hover_card(
     let time = mmss(hover.seconds(span_secs));
 
     tooltip(ui.ctx(), id, hover.pointer, |ui| {
-        let header = text::numeral(11.0)
+        let header = text::numeral(LABEL_SIZE)
             .with_color(theme::TEXT_DIM)
             .galley(ui, &time);
         let laid: Vec<_> = rows
@@ -585,10 +599,10 @@ fn hover_card(
                 let (label, swatch_color, swatch) = line.owner(*value);
                 (
                     (swatch_color, swatch),
-                    text::body(12.0, BodyWeight::Medium)
+                    text::body(READING_SIZE, BodyWeight::Medium)
                         .with_color(color)
                         .galley(ui, label),
-                    text::numeral(12.0)
+                    text::numeral(READING_SIZE)
                         .with_color(color)
                         .galley(ui, &axis.reading(*value)),
                 )
@@ -640,7 +654,7 @@ fn hover_card(
         if let Some(hint) = click_hint {
             ui.add_space(theme::SPACE_XS);
             ui.label(
-                text::body(12.0, BodyWeight::Regular)
+                text::body(LABEL_SIZE, BodyWeight::Regular)
                     .with_color(theme::TEXT_DIM)
                     .job(hint),
             );
@@ -667,7 +681,10 @@ fn legend_entries(ui: &Ui, series: &[Series<'_>]) -> Option<Vec<(Arc<Galley>, Co
     (!series.is_empty()).then(|| {
         legend_names(series)
             .into_iter()
-            .map(|(label, color, swatch)| (text::column_label().galley(ui, label), color, swatch))
+            .map(|(label, color, swatch)| {
+                let name = text::column_label().with_size(LABEL_SIZE);
+                (name.galley(ui, label), color, swatch)
+            })
             .collect()
     })
 }
@@ -1096,14 +1113,15 @@ mod tests {
     }
 
     #[test]
-    fn a_lead_axis_runs_two_either_side_of_an_even_zero() {
-        assert_eq!(ValueAxis::Lead.top(0.37), 2.0);
-        assert_eq!(ValueAxis::Lead.bottom(0.37), -2.0);
+    fn a_lead_axis_runs_ten_either_side_of_an_even_zero() {
+        assert_eq!(ValueAxis::Lead.top(3.7), 10.0);
+        assert_eq!(ValueAxis::Lead.bottom(3.7), -10.0);
+        assert_eq!(ValueAxis::Lead.top(0.0), 10.0);
         assert_eq!(ValueAxis::Counts.bottom(73.0), 0.0);
         assert_eq!(ValueAxis::Percent.bottom(73.0), 0.0);
-        assert_eq!(ValueAxis::Lead.label(2.0), "2");
+        assert_eq!(ValueAxis::Lead.label(10.0), "10");
         assert_eq!(ValueAxis::Lead.label(0.0), "0");
-        assert_eq!(ValueAxis::Lead.label(-2.0), "-2");
+        assert_eq!(ValueAxis::Lead.label(-10.0), "-10");
         // Zero sits halfway up a plot that runs from -2 to 2.
         assert_eq!(sample_y(plot(), 0.0, (-2.0, 2.0)), 75.0);
         assert_eq!(sample_y(plot(), -2.0, (-2.0, 2.0)), 150.0);
@@ -1111,18 +1129,23 @@ mod tests {
     }
 
     #[test]
-    fn a_lead_read_off_a_plot_is_its_size() {
-        assert_eq!(ValueAxis::Lead.reading(2.34), "2.3");
-        assert_eq!(ValueAxis::Lead.reading(-2.34), "2.3");
+    fn a_lead_read_off_a_plot_is_its_size_in_whole_points() {
+        assert_eq!(ValueAxis::Lead.reading(23.4), "23");
+        assert_eq!(ValueAxis::Lead.reading(-23.4), "23");
+        assert_eq!(ValueAxis::Lead.reading(12.5), "13");
+        assert_eq!(ValueAxis::Lead.reading(-0.4), "0");
     }
 
     #[test]
-    fn a_lead_axis_grows_by_whole_units_past_two_and_stops_at_four() {
-        assert_eq!(ValueAxis::Lead.top(2.0), 2.0);
-        assert_eq!(ValueAxis::Lead.top(2.3), 3.0);
-        assert_eq!(ValueAxis::Lead.bottom(2.3), -3.0);
-        assert_eq!(ValueAxis::Lead.top(3.9), 4.0);
-        assert_eq!(ValueAxis::Lead.top(8.6), 4.0);
+    fn a_lead_axis_grows_by_whole_steps_past_ten_and_stops_at_forty() {
+        assert_eq!(ValueAxis::Lead.top(10.0), 10.0);
+        assert_eq!(ValueAxis::Lead.top(12.0), 20.0);
+        assert_eq!(ValueAxis::Lead.bottom(12.0), -20.0);
+        assert_eq!(ValueAxis::Lead.top(20.0), 20.0);
+        assert_eq!(ValueAxis::Lead.top(23.0), 30.0);
+        assert_eq!(ValueAxis::Lead.bottom(23.0), -30.0);
+        assert_eq!(ValueAxis::Lead.top(39.0), 40.0);
+        assert_eq!(ValueAxis::Lead.top(86.0), 40.0);
     }
 
     fn lead<'a>(values: &'a [f32]) -> Series<'a> {

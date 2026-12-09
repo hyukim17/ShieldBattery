@@ -757,7 +757,7 @@ fn graphs_view(knobs: &Knobs, request: GraphRequest, game_secs: u64) -> GraphsVi
     }
 }
 
-/// The graphs panel's view of a game's advantage: the first player's lead in bases, which the
+/// The graphs panel's view of a game's advantage: the first player's lead in points, which the
 /// panel plots as one line, and the second player's line for their name and color. Only a game of
 /// two players has one: any other game gets the panel's reason why not.
 fn advantage_view(knobs: &Knobs, game_secs: u64) -> GraphsView {
@@ -792,11 +792,11 @@ fn advantage_view(knobs: &Knobs, game_secs: u64) -> GraphsView {
     }
 }
 
-/// How many bases the first player is ahead of the second at `t`, from what the fake game says
+/// How many points the first player is ahead of the second at `t`, from what the fake game says
 /// their armies and workers are worth; no value (NaN) before the matchup's reading begins, or
 /// while a race is still a random pick.
 fn fake_lead(knobs: &Knobs, t: f64) -> f32 {
-    advantage::lead_in_bases(
+    advantage::lead_in_points(
         (t / 60.0) as f32,
         fake_side(knobs, 0, t),
         fake_side(knobs, 1, t),

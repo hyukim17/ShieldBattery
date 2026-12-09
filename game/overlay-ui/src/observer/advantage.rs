@@ -406,6 +406,15 @@ pub fn lead_in_bases(minutes: f32, first: Side, second: Side) -> Option<f32> {
     (base > 0.0).then(|| lead / base)
 }
 
+/// Points the graph writes a lead of one base as, so that a lead written as a whole number is read
+/// to a tenth of a base.
+pub const POINTS_PER_BASE: f32 = 10.0;
+
+/// [`lead_in_bases`] as the graph writes it: [`POINTS_PER_BASE`] points to a base.
+pub fn lead_in_points(minutes: f32, first: Side, second: Side) -> Option<f32> {
+    lead_in_bases(minutes, first, second).map(|bases| bases * POINTS_PER_BASE)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -458,6 +467,11 @@ mod tests {
                 let behind = lead_in_bases(minutes, trailing, leading).unwrap();
                 assert!(close(ahead, 1.0), "{race:?} at {minutes}: {ahead}");
                 assert!(close(behind, -1.0), "{race:?} at {minutes}: {behind}");
+                let points = lead_in_points(minutes, leading, trailing).unwrap();
+                assert!(
+                    (points - 10.0).abs() < 1e-4,
+                    "{race:?} at {minutes}: {points}"
+                );
             }
         }
     }

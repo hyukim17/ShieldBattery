@@ -689,8 +689,8 @@ impl<'a> StatsAsOf<'a> {
             .collect()
     }
 
-    /// How many bases the first of two players is ahead of the second
-    /// ([`advantage::lead_in_bases`]), behind where negative, read at the same moments
+    /// How many points the first of two players is ahead of the second, ten to a base
+    /// ([`advantage::lead_in_points`]), behind where negative, read at the same moments
     /// [`series`](Self::series) reads one player's history at. No value (NaN, which the plot leaves
     /// blank) before the matchup's reading begins, and wherever a race is not yet known to read it
     /// by.
@@ -798,11 +798,11 @@ fn graph_stride(span: u64, points: usize) -> u64 {
     stride
 }
 
-/// How many bases the first of two players is ahead of the second in `row`: no value (NaN) before
+/// How many points the first of two players is ahead of the second in `row`: no value (NaN) before
 /// the matchup's reading begins, and wherever either race is not yet known.
 fn lead_at(row: &SampleRow, players: [(u8, RaceView); 2]) -> f32 {
     let [first, second] = sides_at(row, players);
-    advantage::lead_in_bases(advantage::minutes(row.frame), first, second).unwrap_or(f32::NAN)
+    advantage::lead_in_points(advantage::minutes(row.frame), first, second).unwrap_or(f32::NAN)
 }
 
 /// Two players' sides as `row` samples them, in the order given.
