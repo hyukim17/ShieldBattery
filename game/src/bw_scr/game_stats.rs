@@ -29,6 +29,7 @@ mod unit_value;
 use std::collections::{HashSet, VecDeque};
 
 use bw_dat::{TechId, UnitId, UpgradeId};
+use overlay_ui::observer::opening::Started;
 use overlay_ui::observer::{GraphSeries, RaceView, Significance, TimelineEventKind, advantage};
 
 pub(crate) use deaths::Death;
@@ -70,6 +71,26 @@ const MAX_EVENTS: usize = 16 * 1024;
 /// How many deaths are kept: a long game with big armies on both sides loses a few thousand units,
 /// at a few bytes each.
 const MAX_DEATHS: usize = 1 << 16;
+
+/// The last frame an opening is read through: five minutes, when a terran mirror's reading begins,
+/// the latest of any matchup's.
+const OPENING_FRAMES: u32 = 7200;
+
+/// The first building's id in units.dat: every id from it on is a building.
+const FIRST_BUILDING: u16 = 106;
+
+/// The zerg buildings, by unit id: one turning into another is logged as what it is becoming.
+const ZERG_BUILDINGS: std::ops::RangeInclusive<u16> = 130..=149;
+
+/// Command Center, Hatchery, Lair, Hive and Nexus: where a player standing one at the game's start
+/// starts.
+const TOWN_HALLS: [UnitId; 5] = [
+    bw_dat::unit::COMMAND_CENTER,
+    bw_dat::unit::HATCHERY,
+    bw_dat::unit::LAIR,
+    bw_dat::unit::HIVE,
+    bw_dat::unit::NEXUS,
+];
 
 /// How many samples' baselines are kept to compare a re-simulated sample against. A rollback
 /// reaches back a handful of frames, which is never more than a second or two of samples.
@@ -186,6 +207,17 @@ fn recent_since(before: Option<(&Sample, u32)>, sample: &Sample, frame: u32) -> 
     )
 }
 
+/// A structure the sampler saw: on the first sample that showed it as its kind, so a zerg building
+/// turning into another is seen again as what it becomes.
+#[derive(Copy, Clone, Debug)]
+struct Seen {
+    unique_id: u32,
+    started: Started,
+    /// Whether it was there at the game's first sample: where its player starts, and no part of
+    /// their opening.
+    at_start: bool,
+}
+
 /// Every player's sample from one frame.
 #[derive(Copy, Clone)]
 struct SampleRow {
@@ -247,6 +279,9 @@ pub struct GameStats {
     deaths: Vec<Death>,
     /// What the newest samples left behind to be compared against, oldest first.
     baselines: VecDeque<Baseline>,
+    /// Every structure seen through the opening ([`OPENING_FRAMES`]), oldest first, which is what
+    /// an opening is read from ([`advantage::opening_value`]).
+    openings: Vec<Seen>,
     /// What each player has on their number keys, replaced whole every sample: a group is what it
     /// is right now, and nothing here is read against what it was.
     control_groups: [Vec<ControlGroup>; MAX_PLAYERS],
@@ -330,6 +365,7 @@ impl GameStats {
             events: Vec::new(),
             deaths: Vec::new(),
             baselines: VecDeque::new(),
+            openings: Vec::new(),
             control_groups: Default::default(),
             vision: None,
             research_at_start: None,
@@ -455,6 +491,7 @@ impl GameStats {
             );
             sample.armies = armies[player];
         }
+        self.record_openings(&snapshot);
         let row = SampleRow { frame, players };
         // Events are only worked out against the sample one interval before this one. Anything
         // else is a gap the samples skipped over, and whatever happened in it can't be put at a
@@ -535,9 +572,52 @@ impl GameStats {
         self.events.drain(..excess);
     }
 
+    /// Logs every structure `snapshot` shows that no sample before it showed as its kind, through
+    /// the opening: a building as what it is, a zerg building turning into another as what it is
+    /// becoming. Those the game's first sample shows are where each player starts.
+    fn record_openings(&mut self, snapshot: &GameSnapshot) {
+        if snapshot.frame > OPENING_FRAMES {
+            return;
+        }
+        let at_start = self.rows.is_empty();
+        for unit in &snapshot.roster {
+            if unit.unit_id.0 < FIRST_BUILDING {
+                continue;
+            }
+            let unit_id = match ZERG_BUILDINGS.contains(&unit.unit_id.0) {
+                true => snapshot
+                    .morphs
+                    .iter()
+                    .find(|morph| morph.unique_id == unit.unique_id)
+                    .map_or(unit.unit_id, |morph| morph.into),
+                false => unit.unit_id,
+            };
+            let seen = self
+                .openings
+                .iter()
+                .any(|seen| seen.unique_id == unit.unique_id && seen.started.unit_id == unit_id.0);
+            if !seen {
+                self.openings.push(Seen {
+                    unique_id: unit.unique_id,
+                    started: Started {
+                        player: unit.player,
+                        frame: snapshot.frame,
+                        unit_id: unit_id.0,
+                        tile: (
+                            i32::from(unit.x).div_euclid(32),
+                            i32::from(unit.y).div_euclid(32),
+                        ),
+                    },
+                    at_start,
+                });
+            }
+        }
+    }
+
     /// Forgets every sample and event from `frame` on, for frames about to be simulated again
     /// differently.
     fn forget_from(&mut self, frame: u32) {
+        self.openings.retain(|seen| seen.started.frame < frame);
         self.rows
             .truncate(self.rows.partition_point(|row| row.frame < frame));
         // An event judged after it was over can have happened before `frame` and been recorded
@@ -744,7 +824,7 @@ impl<'a> StatsAsOf<'a> {
             return Vec::new();
         }
         thinned(self.rows, points)
-            .map(|index| lead_at(&self.rows[index], players))
+            .map(|index| lead_at(&self.rows[index], players, &self.stats.openings))
             .collect()
     }
 
@@ -842,14 +922,45 @@ fn graph_stride(span: u64, points: usize) -> u64 {
 
 /// How many bases the first of two players is ahead of the second in `row`: no value (NaN) before
 /// the matchup's reading begins, and wherever either race is not yet known.
-fn lead_at(row: &SampleRow, players: [(u8, RaceView); 2]) -> f32 {
-    let [first, second] = sides_at(row, players);
+fn lead_at(row: &SampleRow, players: [(u8, RaceView); 2], openings: &[Seen]) -> f32 {
+    let [first, second] = sides_at(row, players, openings);
     advantage::lead_in_bases(advantage::minutes(row.frame), first, second).unwrap_or(f32::NAN)
 }
 
-/// Two players' sides as `row` samples them, in the order given.
-fn sides_at(row: &SampleRow, players: [(u8, RaceView); 2]) -> [advantage::Side; 2] {
+/// Two players' sides as `row` samples them, in the order given, with their openings as
+/// `openings` logs them.
+fn sides_at(
+    row: &SampleRow,
+    players: [(u8, RaceView); 2],
+    openings: &[Seen],
+) -> [advantage::Side; 2] {
+    let start = |player: u8| {
+        openings
+            .iter()
+            .find(|seen| {
+                seen.at_start
+                    && seen.started.player == player
+                    && TOWN_HALLS.contains(&UnitId(seen.started.unit_id))
+            })
+            .map(|seen| seen.started.tile)
+    };
+    let opening = |(player, race): (u8, RaceView), (other, other_race): (u8, RaceView)| {
+        let (Some(own), Some(theirs)) = (start(player), start(other)) else {
+            return 0.0;
+        };
+        let started: Vec<Started> = openings
+            .iter()
+            .filter(|seen| !seen.at_start && seen.started.player == player)
+            .map(|seen| seen.started)
+            .collect();
+        advantage::opening_value(race, other_race, &started, own, theirs).unwrap_or(0.0)
+    };
+    let [first, second] = players;
+    let openings = [opening(first, second), opening(second, first)];
+    let mut index = 0;
     players.map(|(player, race)| {
+        let opening = openings[index];
+        index += 1;
         let sample = &row.players[player as usize];
         let value = |minerals: u32, gas: u32| minerals as f32 + gas as f32 / 2.0;
         advantage::Side {
@@ -862,6 +973,7 @@ fn sides_at(row: &SampleRow, players: [(u8, RaceView); 2]) -> [advantage::Side; 
             army_supply: sample.army_supply_halves as f32 / 2.0,
             recent: sample.recent,
             armies: sample.armies,
+            opening,
         }
     })
 }
@@ -1419,6 +1531,73 @@ mod tests {
             row.players.map(|sample| sample.armies),
             advantage::armies::<MAX_PLAYERS>(&game(row.frame).pieces)
         );
+    }
+
+    #[test]
+    fn an_opening_logs_each_structure_once_on_the_first_sample_that_shows_it_as_its_kind() {
+        let building = |unique_id, player, unit_id, (x, y)| RosterUnit {
+            unique_id,
+            player,
+            unit_id,
+            completed: true,
+            x,
+            y,
+        };
+        let game = |frame: u32| {
+            let mut snapshot = snapshot(frame);
+            snapshot.roster = vec![
+                building(1, 0, unit::HATCHERY, (1000, 1000)),
+                building(2, 1, unit::COMMAND_CENTER, (3000, 3000)),
+            ];
+            if frame >= 10 * SECOND {
+                snapshot
+                    .roster
+                    .push(building(3, 0, unit::SPAWNING_POOL, (1100, 1000)));
+            }
+            if frame >= 20 * SECOND {
+                snapshot.morphs.push(Morph {
+                    player: 0,
+                    unique_id: 1,
+                    from: unit::HATCHERY,
+                    into: unit::LAIR,
+                });
+            }
+            snapshot
+        };
+        let mut stats = GameStats::new();
+        play(&mut stats, 1..=30 * SECOND, Resimulation::Identical, game);
+        let logged: Vec<_> = stats
+            .openings
+            .iter()
+            .map(|seen| {
+                let started = seen.started;
+                (
+                    seen.unique_id,
+                    started.unit_id,
+                    started.frame,
+                    started.tile,
+                    seen.at_start,
+                )
+            })
+            .collect();
+        assert_eq!(
+            logged,
+            [
+                (1, unit::HATCHERY.0, SECOND, (31, 31), true),
+                (2, unit::COMMAND_CENTER.0, SECOND, (93, 93), true),
+                (3, unit::SPAWNING_POOL.0, 10 * SECOND, (34, 31), false),
+                (1, unit::LAIR.0, 20 * SECOND, (31, 31), false),
+            ]
+        );
+        // Simulated again from fifteen seconds, the Lair is forgotten and seen again.
+        play(
+            &mut stats,
+            15 * SECOND..=30 * SECOND,
+            Resimulation::MayDiffer,
+            game,
+        );
+        assert_eq!(stats.openings.len(), 4);
+        assert_eq!(stats.openings[3].started.frame, 20 * SECOND);
     }
 
     #[test]
@@ -2207,7 +2386,7 @@ mod tests {
         assert!(*richer.last().unwrap() > 0.0, "{richer:?}");
         // And by a real margin: past a 55% chance, as the same row's log odds read it.
         let last = stats.as_of(u32::MAX).rows.last().unwrap();
-        let [first, second] = sides_at(last, players);
+        let [first, second] = sides_at(last, players, &stats.openings);
         let log_odds = advantage::log_odds(advantage::minutes(last.frame), first, second).unwrap();
         assert!(log_odds > (55f32 / 45.0).ln(), "{log_odds}");
     }

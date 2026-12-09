@@ -33,7 +33,11 @@
 //! within ten tiles of any of them, less what defends them there, the other side's army and four
 //! supply for each finished Bunker, Sunken Colony or Photon Cannon, which is the threat of losing
 //! the workers before any of them is lost. A unit loaded in a transport or bunker counts where that
-//! is; a hallucination counts for nothing.
+//! is; a hallucination counts for nothing. And early on, so does each side's opening, the
+//! structures it started before the reading begins, as a tree fitted on the games values them
+//! ([`opening`]): in full as the reading begins, less until it counts for nothing from ten minutes,
+//! by when what the opening was for shows in the rest. Between terrans it counts for nothing at
+//! all, as the games show it adds nothing there.
 //! Between two players of one race, the one with more army supply on the same score is
 //! ahead: between protoss and between zergs most around thirteen minutes, between terrans around
 //! eight minutes and twenty but hardly at thirteen. Between two races, each
@@ -48,10 +52,11 @@
 //! the average of games between players rated 1750 or more, who turn a lead into a win more surely
 //! than most. A steepness or offset that would change sign on the way to that rating stops at zero,
 //! and every other weight (workers, army, recent mining and losses, army types, army near bases,
-//! threat and minerals left) is the same at every rating. Nothing here
+//! threat, opening and minerals left) is the same at every rating. Nothing here
 //! holds for a game with more than two players, which is why only a one-on-one is read at all.
 
 use crate::observer::RaceView;
+use crate::observer::opening::{self, Started};
 use crate::playback_controls::{FASTEST_SPEED_INDEX, FRAME_DELAY_MS};
 
 /// What a tile of the map in a player's sight is worth to their score.
@@ -79,6 +84,10 @@ const MINERALS_LEFT_GROWS: (f32, f32) = (8.0, 10.0);
 /// The minutes of game time the weights in [`Counts`] are given at, read between and past them the
 /// way a curve is.
 const COUNT_MINUTES: [f32; 4] = [4.0, 8.0, 13.0, 20.0];
+
+/// The minute by which an opening counts for nothing: the weight on it falls in a straight line
+/// from two minutes past the matchup's reading's start to none here.
+const OPENING_GONE: f32 = 10.0;
 
 /// The minutes after which what a side mined or lost counts for half as much in [`Recent`].
 const RECENT_HALF_LIFE: f32 = 1.0;
@@ -261,6 +270,10 @@ enum Counts {
         second_near_bases: [f32; COUNT_MINUTES.len()],
         first_threat: [f32; COUNT_MINUTES.len()],
         second_threat: [f32; COUNT_MINUTES.len()],
+        /// Weights on each side's opening's value at the reading's start and two minutes on
+        /// (see [`OPENING_GONE`]).
+        first_opening: [f32; 2],
+        second_opening: [f32; 2],
     },
     /// Between two of one race: the gaps in army supply, recent mining and recent losses, each
     /// scaled the way the scores' gap is ([`amounts_gap`]), and the plain gaps in each army type's
@@ -272,6 +285,7 @@ enum Counts {
         types: &'static [(u16, [f32; COUNT_MINUTES.len()])],
         near_bases: [f32; COUNT_MINUTES.len()],
         threat: [f32; COUNT_MINUTES.len()],
+        opening: [f32; 2],
     },
 }
 
@@ -311,49 +325,51 @@ const fn curve(
 }
 
 const ZERG_TERRAN: MatchupCurve = MatchupCurve {
-    minerals_left: 0.00447,
+    minerals_left: 0.00446,
     ..curve(
         [
-            0.0000, 0.1234, 0.1530, 0.2027, 0.1768, 0.1974, 0.1567, 0.1447, 0.1372, 0.1331,
+            0.0000, 0.1127, 0.1511, 0.2001, 0.1771, 0.1969, 0.1567, 0.1448, 0.1371, 0.1332,
         ],
         [
-            0.216, 0.209, 0.108, 0.289, 0.290, 0.407, -0.839, -1.879, -1.155, -0.702,
+            0.049, 0.000, 0.000, 0.007, 0.036, 0.292, -0.923, -1.842, -1.140, -0.721,
         ],
         Counts::EachSide {
-            first_workers: [-0.02385, 0.008021, 0.009696, 0.01112],
-            second_workers: [0.03213, -0.0197, -0.0262, -0.01159],
-            first_army: [0.02546, 0.02503, 0.01025, 0.004255],
-            second_army: [0.02083, 0.01919, 0.01581, 0.02209],
-            first_recent_mined: [0.001754, 0.000462, 0.0005469, 0.0007922],
-            second_recent_mined: [0.001287, 0.001013, 0.000444, 0.0003784],
-            first_recent_lost: [-0.001561, -0.000491, -0.0003927, -0.0005192],
-            second_recent_lost: [-0.002504, -0.0005326, -0.0005922, -0.0004368],
+            first_workers: [-0.01462, 0.007382, 0.01, 0.01101],
+            second_workers: [0.03472, -0.01801, -0.02668, -0.01147],
+            first_army: [0.02353, 0.02503, 0.01025, 0.00427],
+            second_army: [0.02728, 0.01872, 0.01568, 0.02212],
+            first_recent_mined: [0.001844, 0.0004933, 0.0005362, 0.0007963],
+            second_recent_mined: [0.001136, 0.0009627, 0.0004584, 0.0003739],
+            first_recent_lost: [-0.001471, -0.0004711, -0.0003946, -0.000518],
+            second_recent_lost: [-0.002522, -0.0005278, -0.0005944, -0.0004356],
             first_types: &[
-                (37, [-0.005836, -0.01139, 0.006685, 0.001778]),
-                (43, [-0.02903, -0.0299, -0.02594, -0.0007668]),
-                (38, [0.01597, -0.004257, -0.01115, -0.006771]),
-                (103, [0.01886, 0.01576, -0.002673, -0.007505]),
-                (47, [2.352e-05, 0.006469, 0.001223, -0.006386]),
-                (46, [0.0, 0.006099, 0.04052, 0.0001727]),
-                (39, [0.0, 0.01953, 0.009743, 0.0006473]),
+                (37, [-0.004534, -0.01091, 0.006644, 0.001765]),
+                (43, [-0.02284, -0.02837, -0.02642, -0.0005131]),
+                (38, [0.01075, -0.004842, -0.01106, -0.006833]),
+                (103, [0.01672, 0.01486, -0.002447, -0.007616]),
+                (47, [-9.223e-05, 0.006242, 0.001413, -0.00641]),
+                (46, [0.0, 0.006033, 0.04065, 0.000127]),
+                (39, [0.0, 0.0194, 0.009835, 0.0005969]),
             ],
             second_types: &[
-                (0, [0.004729, 0.01374, -0.0107, -0.00724]),
-                (34, [0.01668, 0.02732, -0.0003076, -0.007492]),
-                (9, [-0.0001612, 0.009203, 0.03695, 0.0004548]),
-                (5, [-0.001256, -0.001417, 0.01332, 0.009376]),
-                (2, [-0.01453, 0.0002385, 0.002752, -0.00824]),
-                (32, [-0.0007715, -0.004831, -0.02341, -0.02023]),
-                (30, [0.0005779, 0.00454, 0.003721, 0.003934]),
-                (3, [0.005569, -0.005198, -0.006374, 0.01984]),
-                (11, [0.000344, 0.008887, 0.01021, -0.01254]),
-                (58, [-0.001307, -0.01611, -0.02236, 0.002365]),
-                (8, [-0.009871, -0.03623, -0.007123, 0.003379]),
+                (0, [0.002336, 0.01383, -0.01053, -0.007325]),
+                (34, [0.01123, 0.02398, 0.0001795, -0.007584]),
+                (9, [-0.0001345, 0.009625, 0.03669, 0.0004827]),
+                (5, [-0.0008543, -0.0009683, 0.01335, 0.009387]),
+                (2, [-0.009274, 0.001178, 0.002722, -0.008209]),
+                (32, [-0.001129, -0.004855, -0.02347, -0.02022]),
+                (30, [0.000639, 0.004438, 0.003825, 0.003927]),
+                (3, [0.005782, -0.00477, -0.00645, 0.01987]),
+                (11, [0.0005461, 0.009203, 0.01014, -0.01255]),
+                (58, [-0.0005698, -0.01541, -0.02251, 0.002394]),
+                (8, [-0.008575, -0.03611, -0.007275, 0.00342]),
             ],
-            first_near_bases: [0.07372, 0.0003864, 0.0196, 0.01554],
-            second_near_bases: [0.1028, 0.00411, 0.03623, -0.004059],
-            first_threat: [0.2003, 0.01721, 0.005639, 0.02742],
-            second_threat: [0.09065, 0.05524, -0.03776, 0.08453],
+            first_near_bases: [0.07128, 0.0002057, 0.0196, 0.01554],
+            second_near_bases: [0.09797, 0.004759, 0.03606, -0.003999],
+            first_threat: [0.1936, 0.01764, 0.005317, 0.02759],
+            second_threat: [0.0862, 0.05625, -0.038, 0.08482],
+            first_opening: [0.4915, 0.6052],
+            second_opening: [0.433, 0.6038],
         },
     )
 };
@@ -362,40 +378,42 @@ const ZERG_PROTOSS: MatchupCurve = MatchupCurve {
     minerals_left: 0.00518,
     ..curve(
         [
-            0.0066, 0.1188, 0.1964, 0.1958, 0.1861, 0.1965, 0.1619, 0.1356, 0.1251, 0.0895,
+            0.0097, 0.1199, 0.1922, 0.1914, 0.1857, 0.1970, 0.1621, 0.1355, 0.1251, 0.0895,
         ],
         [
-            0.612, 0.864, 1.212, 1.465, 1.452, 1.477, 0.639, -0.278, 0.219, -0.311,
+            0.581, 0.835, 1.188, 1.453, 1.464, 1.512, 0.659, -0.288, 0.216, -0.308,
         ],
         Counts::EachSide {
-            first_workers: [0.02786, 0.009604, -0.007892, -0.01459],
-            second_workers: [0.05852, -0.01625, -0.03158, -0.03426],
-            first_army: [0.07594, -0.002363, 0.006551, 0.00778],
-            second_army: [-0.0294, 0.03059, 0.01463, 0.002577],
-            first_recent_mined: [0.001714, 0.0007944, 0.0005869, 0.0004],
-            second_recent_mined: [0.001807, 0.001118, 0.0006539, 0.0006837],
-            first_recent_lost: [-0.001363, -0.0005087, -0.0002276, -0.0003625],
-            second_recent_lost: [-0.001693, -0.0003508, -0.000375, -0.0005643],
+            first_workers: [0.02748, 0.009401, -0.007817, -0.01462],
+            second_workers: [0.06397, -0.01694, -0.03149, -0.03427],
+            first_army: [0.07384, -0.002266, 0.006559, 0.007778],
+            second_army: [-0.02203, 0.03004, 0.0147, 0.002543],
+            first_recent_mined: [0.00174, 0.0007859, 0.0005882, 0.0003995],
+            second_recent_mined: [0.00169, 0.001139, 0.0006503, 0.0006849],
+            first_recent_lost: [-0.001468, -0.0005002, -0.0002288, -0.000362],
+            second_recent_lost: [-0.001729, -0.000346, -0.0003758, -0.000564],
             first_types: &[
-                (37, [0.008318, 0.01373, 0.01795, 0.005805]),
-                (38, [-0.01105, -0.004313, -0.009273, -0.01263]),
-                (47, [-0.001311, -0.009478, -0.0009647, 0.009086]),
-                (103, [0.00189, 0.01104, -0.007718, -0.0083]),
-                (43, [0.002103, -0.009889, -0.02457, -0.0205]),
+                (37, [0.007999, 0.01404, 0.01791, 0.00582]),
+                (38, [-0.01106, -0.004408, -0.009274, -0.01263]),
+                (47, [-0.001236, -0.009439, -0.0009779, 0.009088]),
+                (103, [0.001896, 0.0109, -0.007698, -0.008308]),
+                (43, [0.002355, -0.01, -0.02456, -0.02049]),
             ],
             second_types: &[
-                (65, [0.008518, -0.01089, -0.01453, 0.0004719]),
-                (60, [-0.00311, -0.01712, -0.02359, 0.005115]),
-                (67, [0.0002929, 0.02202, 0.03979, 0.004323]),
-                (66, [-0.006802, -0.0007862, 0.008875, 0.006101]),
-                (84, [6.405e-06, 0.000914, -0.002351, -0.01113]),
-                (61, [0.002155, 0.005568, 0.01034, 0.001337]),
-                (68, [0.0004121, 0.01671, 0.008424, -0.009508]),
+                (65, [0.008339, -0.01111, -0.01447, 0.0004398]),
+                (60, [-0.002987, -0.01698, -0.02358, 0.005113]),
+                (67, [0.0002972, 0.02197, 0.03976, 0.004338]),
+                (66, [-0.006657, -0.0007217, 0.008871, 0.006105]),
+                (84, [6.436e-06, 0.0009291, -0.002368, -0.01113]),
+                (61, [0.002132, 0.005532, 0.01033, 0.001339]),
+                (68, [0.0003968, 0.01686, 0.008418, -0.009498]),
             ],
-            first_near_bases: [0.1647, 0.03707, 0.02903, 0.03696],
-            second_near_bases: [0.04318, 0.01344, 0.01069, 0.01448],
-            first_threat: [0.06794, 0.3347, 0.01541, 0.39],
-            second_threat: [0.02944, 0.02702, 0.01056, 0.01906],
+            first_near_bases: [0.1589, 0.03744, 0.02894, 0.03702],
+            second_near_bases: [0.04249, 0.0135, 0.01069, 0.01449],
+            first_threat: [0.0733, 0.3343, 0.01566, 0.39],
+            second_threat: [0.02981, 0.02699, 0.01058, 0.01905],
+            first_opening: [0.5135, 0.004368],
+            second_opening: [0.5424, -0.09618],
         },
     )
 };
@@ -404,43 +422,45 @@ const PROTOSS_TERRAN: MatchupCurve = MatchupCurve {
     minerals_left: 0.00421,
     ..curve(
         [
-            0.1164, 0.1410, 0.2083, 0.1941, 0.1870, 0.1780, 0.1457, 0.1226, 0.1062, 0.1130,
+            0.0911, 0.1181, 0.1928, 0.1852, 0.1811, 0.1775, 0.1454, 0.1229, 0.1062, 0.1130,
         ],
         [
-            -0.215, -0.170, -0.355, -0.410, -0.467, -1.023, -1.048, -1.072, -0.707, -1.126,
+            -0.125, -0.151, -0.406, -0.486, -0.550, -0.996, -1.074, -1.075, -0.702, -1.130,
         ],
         Counts::EachSide {
-            first_workers: [-0.007993, 0.022, -0.02525, -0.01033],
-            second_workers: [0.02293, 0.005244, -0.02625, -0.01623],
-            first_army: [0.005259, 0.01928, 0.01962, 0.02223],
-            second_army: [0.0494, 0.01687, 0.002633, 0.003822],
-            first_recent_mined: [0.0007888, 8.337e-05, 0.000506, 0.0006883],
-            second_recent_mined: [0.0005458, 0.0003766, 0.0005388, 0.001026],
-            first_recent_lost: [-0.0009456, -0.0005338, -0.0005951, -0.0003908],
-            second_recent_lost: [-0.0005234, -0.0001832, -0.0005324, -0.0003956],
+            first_workers: [-0.00763, 0.02293, -0.02533, -0.01029],
+            second_workers: [0.04049, 0.003589, -0.02607, -0.01627],
+            first_army: [-0.001778, 0.02104, 0.01941, 0.02231],
+            second_army: [0.04289, 0.01707, 0.00248, 0.003882],
+            first_recent_mined: [0.0009248, 6.614e-05, 0.0005053, 0.0006888],
+            second_recent_mined: [0.0001585, 0.00043, 0.0005296, 0.001029],
+            first_recent_lost: [-0.001304, -0.0004828, -0.0005995, -0.000389],
+            second_recent_lost: [-0.0006861, -0.0001799, -0.0005333, -0.000395],
             first_types: &[
-                (66, [-0.01159, -0.02114, -0.0236, -0.007022]),
-                (84, [0.001874, 0.003316, 0.00524, 0.003402]),
-                (65, [-0.01483, -0.01223, -0.02136, -0.0147]),
-                (69, [0.004655, -0.01299, -0.06334, -0.04881]),
-                (83, [0.003081, -0.02561, -0.04767, -0.02104]),
-                (67, [-0.0004371, -0.006567, -0.03188, -0.02052]),
-                (71, [0.0, 0.02376, 0.05469, 0.003235]),
-                (61, [0.01552, 0.03409, -0.0003472, -0.002833]),
+                (66, [-0.003554, -0.02121, -0.02363, -0.006997]),
+                (84, [0.001565, 0.00417, 0.005175, 0.00341]),
+                (65, [-0.022, -0.013, -0.02129, -0.01472]),
+                (69, [0.004448, -0.01314, -0.06335, -0.04881]),
+                (83, [0.002897, -0.02605, -0.04769, -0.02103]),
+                (67, [-0.0004364, -0.006755, -0.03175, -0.02055]),
+                (71, [0.0, 0.02373, 0.05475, 0.003206]),
+                (61, [0.0155, 0.03477, -0.0002942, -0.002841]),
             ],
             second_types: &[
-                (2, [0.005054, -0.001694, 0.005293, 0.00583]),
-                (0, [-0.01298, -0.02232, -0.01593, -0.01341]),
-                (5, [0.01321, 0.005179, 0.004222, 0.02618]),
-                (30, [-0.002373, 0.008998, 0.006335, 0.01491]),
-                (3, [-0.002422, 0.009393, 0.00533, -0.01002]),
-                (9, [-2.687e-05, -0.0006158, -0.001439, 0.002509]),
-                (11, [-0.0003553, -0.00675, -0.008507, -0.002043]),
+                (2, [-0.00163, -0.002049, 0.005392, 0.005808]),
+                (0, [-0.003654, -0.01834, -0.01638, -0.01333]),
+                (5, [0.009288, 0.002978, 0.004445, 0.02613]),
+                (30, [-0.002733, 0.007359, 0.006473, 0.01488]),
+                (3, [-0.00223, 0.00899, 0.005401, -0.01003]),
+                (9, [-2.632e-05, -0.0006105, -0.001485, 0.002527]),
+                (11, [-0.000263, -0.006827, -0.008527, -0.002043]),
             ],
-            first_near_bases: [0.09484, 0.02029, 0.02488, 0.0155],
-            second_near_bases: [0.1256, 0.01503, 0.02632, 0.01177],
-            first_threat: [0.08821, 0.08635, 0.002332, 0.02825],
-            second_threat: [0.09699, 0.0355, 0.03059, -0.1135],
+            first_near_bases: [0.08348, 0.02065, 0.02482, 0.01552],
+            second_near_bases: [0.1185, 0.01501, 0.02637, 0.01175],
+            first_threat: [0.08888, 0.08542, 0.002377, 0.02825],
+            second_threat: [0.0968, 0.03701, 0.03042, -0.1135],
+            first_opening: [0.5101, -0.03454],
+            second_opening: [0.7454, 0.4958],
         },
     )
 };
@@ -469,49 +489,52 @@ const TERRAN_TERRAN: MatchupCurve = MatchupCurve {
             ],
             near_bases: [0.09028, -0.001558, 0.02513, 0.01835],
             threat: [0.0791, 0.02537, 0.007592, -0.006339],
+            opening: [0.0, 0.0],
         },
     )
 };
 
 const PROTOSS_PROTOSS: MatchupCurve = curve(
     [
-        0.0537, 0.0807, 0.1399, 0.1652, 0.1984, 0.1970, 0.1718, 0.1512, 0.1145, 0.1798,
+        0.0450, 0.0691, 0.1299, 0.1593, 0.1953, 0.1984, 0.1722, 0.1511, 0.1144, 0.1799,
     ],
     EVEN,
     Counts::Gaps {
-        army: [0.118, 0.3017, 0.3799, 0.2155],
-        recent_mined: [0.02115, 0.01989, 0.02871, 0.04918],
-        recent_lost: [-0.005737, -0.01854, -0.01944, -0.05182],
+        army: [0.1011, 0.3065, 0.3787, 0.216],
+        recent_mined: [0.02912, 0.01812, 0.02914, 0.04894],
+        recent_lost: [-0.01029, -0.01833, -0.0195, -0.05179],
         types: &[
-            (61, [0.02467, 0.037, 0.0005528, 0.0009428]),
-            (65, [-0.00271, -0.03029, -0.0104, -0.007503]),
-            (66, [-0.009106, -0.03159, -0.0157, -0.002703]),
-            (67, [0.0004111, 0.0151, 0.03747, 5.985e-06]),
-            (69, [0.005106, 0.003913, -0.02741, -0.01736]),
-            (83, [0.01644, 0.0205, -0.01934, -0.02195]),
-            (84, [0.001006, 0.005173, 0.001014, 0.01708]),
+            (61, [0.02431, 0.0369, 0.0005339, 0.0009465]),
+            (65, [-0.00922, -0.03023, -0.01041, -0.007475]),
+            (66, [-0.005573, -0.03244, -0.01552, -0.002775]),
+            (67, [0.0003512, 0.01476, 0.03752, 5.364e-06]),
+            (69, [0.005443, 0.00397, -0.02744, -0.01736]),
+            (83, [0.01671, 0.02018, -0.01933, -0.02194]),
+            (84, [0.001025, 0.00499, 0.001015, 0.01708]),
         ],
-        near_bases: [0.0255, 0.02257, 0.007504, 0.01573],
-        threat: [0.04399, 0.04798, 0.00838, -0.001997],
+        near_bases: [0.02205, 0.02269, 0.007486, 0.01575],
+        threat: [0.04648, 0.04777, 0.008371, -0.00196],
+        opening: [0.5141, 0.1583],
     },
 );
 
 const ZERG_ZERG: MatchupCurve = curve(
     [
-        0.0000, 0.1155, 0.1826, 0.2053, 0.2558, 0.2100, 0.1691, 0.1525, 0.0768, 0.1467,
+        -0.0831, 0.0959, 0.1704, 0.1908, 0.2502, 0.2095, 0.1700, 0.1519, 0.0766, 0.1468,
     ],
     EVEN,
     Counts::Gaps {
-        army: [0.04275, 0.3011, 0.5183, 0.3651],
-        recent_mined: [0.08955, 0.1205, 0.08813, 0.1424],
-        recent_lost: [-0.07284, -0.05463, -0.0451, -0.05659],
+        army: [0.06019, 0.2905, 0.5217, 0.3632],
+        recent_mined: [0.09357, 0.1166, 0.08959, 0.1416],
+        recent_lost: [-0.07867, -0.05537, -0.04485, -0.05682],
         types: &[
-            (37, [0.0268, -0.0146, -0.03288, -0.0159]),
-            (43, [0.001556, 0.002073, -0.03244, -0.0233]),
-            (47, [0.01029, 0.04518, 0.01163, 0.005472]),
+            (37, [0.02134, -0.01629, -0.03251, -0.01597]),
+            (43, [-0.0007106, 0.003209, -0.03271, -0.02316]),
+            (47, [0.009563, 0.04478, 0.01169, 0.005448]),
         ],
-        near_bases: [0.03361, 0.00732, 0.00492, 0.008621],
-        threat: [0.2425, -0.02526, -0.01726, 0.04153],
+        near_bases: [0.04409, 0.00564, 0.00538, 0.008375],
+        threat: [0.2417, -0.02436, -0.01744, 0.04147],
+        opening: [0.7932, 0.4922],
     },
 );
 
@@ -572,6 +595,8 @@ pub struct Side {
     pub army_supply: f32,
     pub recent: Recent,
     pub armies: Armies,
+    /// What their opening is worth ([`opening_value`]).
+    pub opening: f32,
 }
 
 impl Side {
@@ -641,9 +666,23 @@ fn at_minutes<const N: usize>(given_at: &[f32; N], values: &[f32; N], minutes: f
 impl Counts {
     /// What the two sides' makeup adds to the log odds of `player` beating `opponent`, `minutes`
     /// into the game, with the curve read `way` round (see [`matchup`]).
-    fn log_odds(&self, minutes: f32, way: f32, player: &Side, opponent: &Side) -> f32 {
+    fn log_odds(
+        &self,
+        minutes: f32,
+        reads_from: f32,
+        way: f32,
+        player: &Side,
+        opponent: &Side,
+    ) -> f32 {
         let at =
             |weights: &[f32; COUNT_MINUTES.len()]| at_minutes(&COUNT_MINUTES, weights, minutes);
+        let opening = |[start, later]: [f32; 2]| {
+            at_minutes(
+                &[reads_from, reads_from + 2.0, OPENING_GONE],
+                &[start, later, 0.0],
+                minutes,
+            )
+        };
         match self {
             Counts::Gaps {
                 army,
@@ -652,6 +691,7 @@ impl Counts {
                 types,
                 near_bases,
                 threat,
+                opening: opening_weights,
             } => {
                 let (mine, theirs) = (player.recent, opponent.recent);
                 let types: f32 = types
@@ -666,6 +706,7 @@ impl Counts {
                     + types
                     + at(near_bases) * (player.near_bases() - opponent.near_bases())
                     + at(threat) * (player.threat() - opponent.threat())
+                    + opening(*opening_weights) * (player.opening - opponent.opening)
             }
             Counts::EachSide {
                 first_workers,
@@ -682,6 +723,8 @@ impl Counts {
                 second_near_bases,
                 first_threat,
                 second_threat,
+                first_opening,
+                second_opening,
             } => {
                 let (first, second) = match way > 0.0 {
                     true => (player, opponent),
@@ -706,7 +749,9 @@ impl Counts {
                     + at(first_near_bases) * first.near_bases()
                     - at(second_near_bases) * second.near_bases()
                     + at(first_threat) * first.threat()
-                    - at(second_threat) * second.threat())
+                    - at(second_threat) * second.threat()
+                    + opening(*first_opening) * first.opening
+                    - opening(*second_opening) * second.opening)
             }
         }
     }
@@ -741,8 +786,27 @@ pub fn log_odds(minutes: f32, player: Side, opponent: Side) -> Option<f32> {
             + curve.minerals_left
                 * ramp(minutes, MINERALS_LEFT_GROWS)
                 * scaled_gap(player.minerals_left, opponent.minerals_left)
-            + curve.counts.log_odds(minutes, way, &player, &opponent),
+            + curve
+                .counts
+                .log_odds(minutes, curve.reads_from, way, &player, &opponent),
     )
+}
+
+/// What the opening of a player of `race` facing one of `opponent` is worth, from the structures
+/// they started (`started`, in the order seen) by the frame their matchup's reading begins, their
+/// start at tile `own` and their opponent's at `theirs` ([`opening::OpeningTree`]). `None` while
+/// either race is still a random pick.
+pub fn opening_value(
+    race: RaceView,
+    opponent: RaceView,
+    started: &[Started],
+    own: (i32, i32),
+    theirs: (i32, i32),
+) -> Option<f32> {
+    let (curve, _) = matchup(race, opponent)?;
+    let cut = (curve.reads_from * 60_000.0 / FRAME_DELAY_MS[FASTEST_SPEED_INDEX as usize] as f32)
+        .round() as u32;
+    Some(opening::tree(race, opponent)?.value(started, own, theirs, cut))
 }
 
 /// The workers a base counts: one on each of its 8 mineral fields and 3 on its gas.
@@ -821,6 +885,7 @@ mod tests {
             army_supply: 0.0,
             recent: Recent::default(),
             armies: Armies::default(),
+            opening: 0.0,
         }
     }
 
@@ -932,6 +997,7 @@ mod tests {
             army_supply: 0.0,
             recent: Recent::default(),
             armies: Armies::default(),
+            opening: 0.0,
         };
         // A terran who has mined nothing and built nothing, on the 50 they began with and seeing 400
         // tiles: half of a bank they were given counts against them, and their sight for them.
@@ -1269,6 +1335,121 @@ mod tests {
         .unwrap();
         let expected = 1.0 / (1.0 + (-log_odds).exp());
         assert!(close(chance, expected), "{chance} against {expected}");
+    }
+
+    #[test]
+    fn an_opening_counts_from_the_reading_s_start_and_for_nothing_from_ten_minutes() {
+        let Counts::EachSide {
+            first_opening,
+            second_opening,
+            ..
+        } = &ZERG_TERRAN.counts
+        else {
+            panic!("zerg against terran weighs each side's counts");
+        };
+        let (zerg, terran) = (
+            Side {
+                opening: 0.4,
+                ..side(RaceView::Zerg, 4000.0)
+            },
+            Side {
+                opening: -0.2,
+                ..side(RaceView::Terran, 4000.0)
+            },
+        );
+        let alike = (side(RaceView::Zerg, 4000.0), side(RaceView::Terran, 4000.0));
+        let change = |minutes: f32| {
+            let with = log_odds(minutes, zerg, terran).unwrap();
+            let without = log_odds(minutes, alike.0, alike.1).unwrap();
+            with - without
+        };
+        assert!(close(
+            change(4.0),
+            first_opening[0] * 0.4 + second_opening[0] * 0.2
+        ));
+        assert!(close(
+            change(6.0),
+            first_opening[1] * 0.4 + second_opening[1] * 0.2
+        ));
+        // Halfway from six minutes to ten, half of six minutes' weight.
+        assert!(close(
+            change(8.0),
+            (first_opening[1] * 0.4 + second_opening[1] * 0.2) / 2.0
+        ));
+        assert_eq!(change(10.0), 0.0);
+        assert_eq!(change(15.0), 0.0);
+    }
+
+    #[test]
+    fn an_opening_is_read_from_what_was_started_by_the_reading_s_start() {
+        let own = (10, 10);
+        let theirs = (100, 100);
+        // A Barracks at 1:01, then a Factory: at 2:30, and at 4:01, after the reading begins.
+        let rax = Started {
+            player: 0,
+            frame: 1464,
+            unit_id: 111,
+            tile: (12, 14),
+        };
+        let early = [
+            rax,
+            Started {
+                frame: 3576,
+                unit_id: 113,
+                ..rax
+            },
+        ];
+        let late = [
+            rax,
+            Started {
+                frame: 5736,
+                unit_id: 113,
+                ..rax
+            },
+        ];
+        let value = |started: &[Started]| {
+            opening_value(RaceView::Terran, RaceView::Zerg, started, own, theirs).unwrap()
+        };
+        let tree = opening::tree(RaceView::Terran, RaceView::Zerg).unwrap();
+        assert_eq!(value(&late), tree.value(&late[..1], own, theirs, 5714));
+        assert_eq!(value(&early), tree.value(&early, own, theirs, 5714));
+        assert_eq!(
+            opening_value(RaceView::Random, RaceView::Zerg, &early, own, theirs),
+            None
+        );
+    }
+
+    #[test]
+    fn between_terrans_an_opening_counts_for_nothing() {
+        let Counts::Gaps { opening, .. } = &TERRAN_TERRAN.counts else {
+            panic!("a terran mirror weighs the gaps between the sides");
+        };
+        assert_eq!(*opening, [0.0, 0.0]);
+    }
+
+    #[test]
+    fn every_opening_tree_asks_only_about_its_own_inputs() {
+        let races = [RaceView::Zerg, RaceView::Terran, RaceView::Protoss];
+        for race in races {
+            for opponent in races {
+                let tree = opening::tree(race, opponent).unwrap();
+                let inputs = 4 * tree.kinds.len() + tree.pairs.len();
+                assert!(!tree.nodes.is_empty(), "{race:?} against {opponent:?}");
+                for node in tree.nodes {
+                    if let opening::Node::Question {
+                        input, left, right, ..
+                    } = node
+                    {
+                        assert!((*input as usize) < inputs, "{race:?} against {opponent:?}");
+                        assert!((*left as usize) < tree.nodes.len());
+                        assert!((*right as usize) < tree.nodes.len());
+                    }
+                }
+                for (earlier, later) in tree.pairs {
+                    assert!(tree.kinds.contains(earlier) && tree.kinds.contains(later));
+                }
+            }
+        }
     }
 
     #[test]

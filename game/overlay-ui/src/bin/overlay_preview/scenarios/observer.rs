@@ -823,6 +823,7 @@ fn fake_side(knobs: &Knobs, index: usize, t: f64) -> advantage::Side {
         army_supply: supply(knobs, index, t).0.saturating_sub(workers) as f32,
         recent: advantage::Recent::default(),
         armies: advantage::Armies::default(),
+        opening: 0.0,
     }
 }
 

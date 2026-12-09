@@ -20,6 +20,7 @@ pub(crate) mod matchup;
 pub(crate) mod military;
 pub(crate) mod minimap;
 pub(crate) mod on_screen;
+pub mod opening;
 pub(crate) mod production;
 pub(crate) mod race_icon;
 pub(crate) mod scoreboard;
