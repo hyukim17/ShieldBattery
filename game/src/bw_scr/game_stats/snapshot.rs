@@ -8,6 +8,7 @@ use bw_dat::{Game, TechId, Unit, UnitArray, UnitId, UpgradeId, order};
 use super::{MAX_PLAYERS, MapVision, TECH_COUNT, TimelineSubject, UNIT_ID_COUNT, UPGRADE_COUNT};
 use crate::bw;
 use crate::bw::unit::UnitIterator;
+use overlay_ui::observer::advantage;
 
 /// Which of the game's score tables hold the units a player made, and the unit trade.
 pub(crate) const SCORE_UNITS_PRODUCED: u8 = 2;
@@ -49,6 +50,8 @@ pub struct GameSnapshot {
     pub vision: Option<MapVision>,
     /// Every unit alive, sorted by unique id.
     pub roster: Vec<RosterUnit>,
+    /// The same units as the advantage reads where armies stand (see [`read_pieces`]).
+    pub pieces: Vec<advantage::Piece>,
     /// Every unit partway through turning into another, and what it is becoming.
     pub morphs: Vec<Morph>,
     /// Every unit paid for in a building's queue that is not a unit yet.
@@ -345,6 +348,7 @@ pub unsafe fn read_snapshot(
         research_sites,
         vision: tile_flags.map(MapVision::read),
         roster: read_roster(units),
+        pieces: read_pieces(units),
         morphs: read_morphs(units),
         queued: read_queued(units),
         nydus_exits: read_nydus_exits(units),
@@ -380,6 +384,35 @@ fn read_roster(units: &UnitArray) -> Vec<RosterUnit> {
         .collect::<Vec<_>>();
     roster.sort_unstable_by_key(|unit| unit.unique_id);
     roster
+}
+
+/// The living units [`read_roster`] reads, hallucinations left out the same way, as
+/// [`advantage::armies`] reads them: each standing where the transport or bunker it is loaded in
+/// stands, whose position a loaded unit's own no longer follows.
+fn read_pieces(units: &UnitArray) -> Vec<advantage::Piece> {
+    (0..units.len() as u32)
+        .filter_map(|index| units.get_by_index(index))
+        .filter(|unit| unit.sprite().is_some() && unit.order() != order::DIE)
+        .filter(|unit| (unit.player() as usize) < MAX_PLAYERS && !unit.is_hallucination())
+        .map(|unit| {
+            let stands = match unit.in_transport() {
+                true => unit.related().unwrap_or(unit),
+                false => unit,
+            };
+            let position = stands.position();
+            advantage::Piece {
+                player: unit.player(),
+                unit_id: unit.id().0,
+                completed: unit.is_completed(),
+                airborne: unit.is_air(),
+                tile: (
+                    i32::from(position.x).div_euclid(32),
+                    i32::from(position.y).div_euclid(32),
+                ),
+                supply: unit.id().supply_cost(),
+            }
+        })
+        .collect()
 }
 
 /// Every unit partway through turning into another, with what it is becoming, out of the same

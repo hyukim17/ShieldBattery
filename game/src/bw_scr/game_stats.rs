@@ -139,6 +139,12 @@ pub struct Sample {
     /// The minerals left in every field whose nearest working town hall is theirs and close enough
     /// to mine it from (see [`minerals_left_by_player`]).
     pub minerals_left: u32,
+    /// What they have mined and lost lately, carried on from the sample before (see
+    /// [`recent_since`]).
+    pub recent: advantage::Recent,
+    /// What their army is made of and where it stands against everyone else's
+    /// ([`advantage::armies`]).
+    pub armies: advantage::Armies,
 }
 
 impl Sample {
@@ -152,6 +158,32 @@ impl Sample {
     fn gathered(&self) -> u32 {
         self.gathered_minerals.saturating_add(self.gathered_gas)
     }
+
+    /// Everything gathered so far, in minerals with gas at half.
+    fn mined_value(&self) -> f64 {
+        f64::from(self.gathered_minerals) + f64::from(self.gathered_gas) / 2.0
+    }
+
+    /// Everything owned and banked, in minerals with gas at half.
+    fn kept_value(&self) -> f64 {
+        f64::from(self.owned_minerals)
+            + f64::from(self.bank_minerals)
+            + (f64::from(self.owned_gas) + f64::from(self.bank_gas)) / 2.0
+    }
+}
+
+/// A player's recent mining and losses as `sample`, taken on `frame`, has them: `before`'s, taken
+/// on `before_frame`, faded over the frames between and grown by what was mined since, and lost
+/// since (mined and not kept as owned or banked). The first sample a game has holds nothing yet.
+fn recent_since(before: Option<(&Sample, u32)>, sample: &Sample, frame: u32) -> advantage::Recent {
+    let Some((before, before_frame)) = before else {
+        return advantage::Recent::default();
+    };
+    before.recent.after(
+        advantage::minutes(frame - before_frame),
+        (sample.mined_value() - before.mined_value()) as f32,
+        (sample.kept_value() - before.kept_value()) as f32,
+    )
 }
 
 /// Every player's sample from one frame.
@@ -406,12 +438,22 @@ impl GameStats {
             .get_or_insert_with(|| snapshot.research.clone());
         let mut players = player_samples(&snapshot, catalog);
         let owned = owned_by_player(&snapshot, research_at_start, &self.taken, catalog);
+        let armies = advantage::armies::<MAX_PLAYERS>(&snapshot.pieces);
+        // Anything sampled from this frame on was forgotten above, so the newest row is the one
+        // before it.
+        let before = self.rows.last();
         for (player, sample) in players.iter_mut().enumerate() {
             (sample.owned_minerals, sample.owned_gas) = owned[player].whole();
             sample.tiles_seen = self
                 .vision
                 .as_ref()
                 .map_or(0, |vision| vision.tiles_seen_by(1 << player));
+            sample.recent = recent_since(
+                before.map(|row| (&row.players[player], row.frame)),
+                sample,
+                frame,
+            );
+            sample.armies = armies[player];
         }
         let row = SampleRow { frame, players };
         // Events are only worked out against the sample one interval before this one. Anything
@@ -818,6 +860,8 @@ fn sides_at(row: &SampleRow, players: [(u8, RaceView); 2]) -> [advantage::Side; 
             minerals_left: sample.minerals_left as f32,
             workers: sample.workers,
             army_supply: sample.army_supply_halves as f32 / 2.0,
+            recent: sample.recent,
+            armies: sample.armies,
         }
     })
 }
@@ -960,11 +1004,13 @@ fn player_samples(snapshot: &GameSnapshot, catalog: &impl UnitCatalog) -> [Sampl
             worker_kills: read.worker_kills,
             worker_losses: read.worker_losses,
             minerals_left: minerals_left[player],
-            // Filled in by the caller, which has the research the game began with and the map's
-            // vision.
+            // Filled in by the caller, which has the research the game began with, the map's vision
+            // and the samples before.
             owned_minerals: 0,
             owned_gas: 0,
             tiles_seen: 0,
+            recent: advantage::Recent::default(),
+            armies: advantage::Armies::default(),
         }
     })
 }
@@ -1213,6 +1259,7 @@ mod tests {
             research_sites: Vec::new(),
             vision: None,
             roster: Vec::new(),
+            pieces: Vec::new(),
             morphs: Vec::new(),
             queued: Vec::new(),
             nydus_exits: Vec::new(),
@@ -1314,6 +1361,64 @@ mod tests {
         replay(&mut stats, 1..=10 * SECOND + 5);
         assert_eq!(stats.rows.len(), 10);
         assert!(stats.rows.iter().all(|row| row.frame % SECOND == 0));
+    }
+
+    #[test]
+    fn each_sample_carries_on_what_its_player_mined_and_lost_lately() {
+        // Player 0 gathers ten of each resource a second, fifteen in minerals with gas at half,
+        // and owns and banks none of it, so all of it counts as lost too.
+        let mut stats = GameStats::new();
+        replay(&mut stats, 1..=2 * MINUTE);
+        assert_eq!(
+            stats.rows[0].players[0].recent,
+            advantage::Recent::default()
+        );
+        let worth = 0.5f32.powf(advantage::minutes(SECOND));
+        let expected = stats.rows[1..]
+            .iter()
+            .fold(0.0f32, |held, _| held * worth + 15.0);
+        let last = stats.rows.last().unwrap().players[0].recent;
+        assert!(
+            (last.mined - expected).abs() < 1e-2,
+            "{last:?} against {expected}"
+        );
+        assert!(
+            (last.lost - expected).abs() < 1e-2,
+            "{last:?} against {expected}"
+        );
+        assert_eq!(
+            stats.rows.last().unwrap().players[1].recent,
+            advantage::Recent::default()
+        );
+    }
+
+    #[test]
+    fn each_sample_reads_where_each_players_army_stands() {
+        let game = |frame| {
+            let mut snapshot = snapshot(frame);
+            let piece = |player, unit_id: UnitId, tile, supply| advantage::Piece {
+                player,
+                unit_id: unit_id.0,
+                completed: true,
+                airborne: false,
+                tile,
+                supply,
+            };
+            snapshot.pieces = vec![
+                piece(1, unit::COMMAND_CENTER, (50, 50), 0),
+                piece(0, unit::ZERGLING, (55, 50), 1),
+                piece(0, unit::ZERGLING, (70, 50), 1),
+            ];
+            snapshot
+        };
+        let mut stats = GameStats::new();
+        play(&mut stats, 1..=2 * SECOND, Resimulation::Identical, game);
+        let row = stats.rows.last().unwrap();
+        assert_eq!(row.players[0].armies.near_bases, 1);
+        assert_eq!(
+            row.players.map(|sample| sample.armies),
+            advantage::armies::<MAX_PLAYERS>(&game(row.frame).pieces)
+        );
     }
 
     #[test]
