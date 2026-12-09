@@ -5,12 +5,12 @@
 //! it: the games were weighted by their players' level, twice as much for every 200 rating.
 
 use crate::observer::RaceView;
+use crate::playback_controls::{FASTEST_SPEED_INDEX, FRAME_DELAY_MS};
 
 /// One structure a player started, as an opening is read: on the first sample that showed it as
 /// its kind.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct Started {
-    pub player: u8,
     /// The frame of the first sample that showed it as `unit_id`.
     pub frame: u32,
     /// Its id in units.dat: what it is, or for a zerg building turning into another, what it is
@@ -51,7 +51,8 @@ const NEVER: f32 = 9999.0;
 
 /// Seconds of game time `frame` is into a game, at the fastest speed, rounded to the nearest.
 fn seconds(frame: u32) -> f32 {
-    ((u64::from(frame) * 42 + 500) / 1000) as f32
+    let delay = u64::from(FRAME_DELAY_MS[FASTEST_SPEED_INDEX as usize]);
+    ((u64::from(frame) * delay + 500) / 1000) as f32
 }
 
 fn distance_squared(a: (i32, i32), b: (i32, i32)) -> i64 {
@@ -95,11 +96,6 @@ impl OpeningTree {
                 .iter()
                 .filter(move |structure| structure.frame <= cut && structure.unit_id == kind)
         };
-        let first_at = |kind: u16| {
-            of_kind(kind)
-                .next()
-                .map_or(NEVER, |first| seconds(first.frame))
-        };
         let mut inputs = Vec::with_capacity(4 * self.kinds.len() + self.pairs.len());
         for &kind in self.kinds {
             let mut each = of_kind(kind);
@@ -114,9 +110,21 @@ impl OpeningTree {
                 second.map_or(NEVER, |second| seconds(second.frame)),
             ]);
         }
-        for &(earlier, later) in self.pairs {
-            inputs.push(f32::from(u8::from(first_at(earlier) < first_at(later))));
-        }
+        // A kind's first start is its third input.
+        let first_at = |kind: u16| {
+            let index = self
+                .kinds
+                .iter()
+                .position(|&k| k == kind)
+                .expect("a tree's pairs name two of its kinds");
+            inputs[4 * index + 2]
+        };
+        let pairs: Vec<f32> = self
+            .pairs
+            .iter()
+            .map(|&(earlier, later)| f32::from(u8::from(first_at(earlier) < first_at(later))))
+            .collect();
+        inputs.extend(pairs);
         inputs
     }
 }
@@ -1505,7 +1513,6 @@ mod tests {
 
     fn started(frame: u32, unit_id: u16, tile: (i32, i32)) -> Started {
         Started {
-            player: 0,
             frame,
             unit_id,
             tile,
@@ -1558,6 +1565,31 @@ mod tests {
             [0.0, 0.0, NEVER, NEVER, 0.0, 0.0, NEVER, NEVER, 0.0]
         );
         assert_eq!(TREE.value(&[], own, theirs, 5714), -0.1);
+    }
+
+    #[test]
+    fn every_tree_asks_only_about_its_own_inputs() {
+        let races = [RaceView::Zerg, RaceView::Terran, RaceView::Protoss];
+        for race in races {
+            for opponent in races {
+                let tree = tree(race, opponent).unwrap();
+                let inputs = 4 * tree.kinds.len() + tree.pairs.len();
+                assert!(!tree.nodes.is_empty(), "{race:?} against {opponent:?}");
+                for node in tree.nodes {
+                    if let Node::Question {
+                        input, left, right, ..
+                    } = node
+                    {
+                        assert!((*input as usize) < inputs, "{race:?} against {opponent:?}");
+                        assert!((*left as usize) < tree.nodes.len());
+                        assert!((*right as usize) < tree.nodes.len());
+                    }
+                }
+                for (earlier, later) in tree.pairs {
+                    assert!(tree.kinds.contains(earlier) && tree.kinds.contains(later));
+                }
+            }
+        }
     }
 
     #[test]

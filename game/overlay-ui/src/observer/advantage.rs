@@ -23,7 +23,7 @@
 //! What a side's money became counts beyond what it cost, counting only finished units: a unit
 //! still being made is in a score at its cost, but not yet among a side's workers or its army. So
 //! does how its money has been moving lately: what each side has mined and what it has lost in the
-//! last minute or two, each counted in full as it happens and at half its worth a minute later (see
+//! last minute or two, each worth half as much a minute after it came in and less again later (see
 //! [`Recent`]), since a side that is bleeding or mining hard is on its way somewhere its score does
 //! not show yet: in every matchup a side's recent losses count against it, and its recent mining
 //! for it but between terrans from eight minutes to thirteen, where it counts for next to nothing.
@@ -35,15 +35,16 @@
 //! the workers before any of them is lost. A unit loaded in a transport or bunker counts where that
 //! is; a hallucination counts for nothing. And early on, so does each side's opening, the
 //! structures it started before the reading begins, as a tree fitted on the games values them
-//! ([`opening`]): in full as the reading begins, less until it counts for nothing from ten minutes,
-//! by when what the opening was for shows in the rest. Between terrans it counts for nothing at
-//! all, as the games show it adds nothing there.
-//! Between two players of one race, the one with more army supply on the same score is
-//! ahead: between protoss and between zergs most around thirteen minutes, between terrans around
-//! eight minutes and twenty but hardly at thirteen. Between two races, each
-//! side's workers and army supply carry weights of their own: against a zerg, a terran whose same
-//! score is more army is the better placed, and after eight minutes one whose score is more workers
-//! the worse.
+//! ([`opening`]): weighed as the reading begins and again two minutes on (more then between a zerg
+//! and a terran, less or even a little the other way in the rest), and then less until it counts
+//! for nothing from ten minutes, by when what the opening was for shows in the rest. Between
+//! terrans it counts for nothing at all, as the games show it adds nothing there.
+//!
+//! Between two players of one race, the one with more army supply on the same score is ahead:
+//! between protoss and between zergs most around thirteen minutes, between terrans around eight
+//! minutes and twenty, and a little behind at thirteen. Between two races, each side's workers and
+//! army supply carry weights of their own: against a zerg, a terran whose same score is more army
+//! is the better placed, and after eight minutes one whose score is more workers the worse.
 //!
 //! Every constant here is a logistic fit of who won against these readings, taken from
 //! ShieldBattery's one-on-one games at every minute from two to twenty. A chance assumes good play,
@@ -107,10 +108,10 @@ const WORKERS: [u16; 3] = [7, 41, 64];
 const EGGS: [u16; 3] = [36, 59, 97];
 
 /// The first building's id in units.dat: every id from it on is a building.
-const FIRST_BUILDING: u16 = 106;
+pub const FIRST_BUILDING: u16 = 106;
 
 /// Command Center, Hatchery, Lair, Hive and Nexus.
-const TOWN_HALLS: [u16; 5] = [106, 131, 132, 133, 154];
+pub const TOWN_HALLS: [u16; 5] = [106, 131, 132, 133, 154];
 
 /// What holds off an army on the ground among workers: Bunker, Sunken Colony and Photon Cannon.
 const GROUND_DEFENSES: [u16; 3] = [125, 146, 162];
@@ -214,6 +215,9 @@ pub fn armies<const PLAYERS: usize>(pieces: &[Piece]) -> [Armies; PLAYERS] {
                 at_workers += piece.supply;
             }
         }
+        if at_workers == 0 {
+            return armies;
+        }
         let defended: u32 = theirs()
             .filter(|piece| among_workers(piece.tile))
             .map(|piece| match (piece.is_army(), piece.is_ground_defense()) {
@@ -227,9 +231,9 @@ pub fn armies<const PLAYERS: usize>(pieces: &[Piece]) -> [Armies; PLAYERS] {
     })
 }
 
-/// What a side has mined and lost lately, in minerals with gas at half: each amount counted in full
-/// when it is mined or lost and halving in worth every [`RECENT_HALF_LIFE`] minutes after, so a
-/// steady income settles at about one and a half minutes of it.
+/// What a side has mined and lost lately, in minerals with gas at half: each amount halving in worth
+/// every [`RECENT_HALF_LIFE`] minutes after it came in, so a steady income settles at one over ln 2,
+/// about one and a half minutes of it.
 #[derive(Copy, Clone, Debug, Default, PartialEq)]
 pub struct Recent {
     pub mined: f32,
@@ -239,12 +243,18 @@ pub struct Recent {
 
 impl Recent {
     /// These sums `minutes` later, through which `mined` more was mined and what is owned and
-    /// banked grew by `kept`.
+    /// banked grew by `kept`. What came in over the step is taken as spread evenly over it, each
+    /// part faded from when it came, as the fit read every minute between its samples; so a
+    /// stretch of game the samples skipped counts for what it would have at a sample a second.
     pub fn after(self, minutes: f32, mined: f32, kept: f32) -> Recent {
         let worth = 0.5f32.powf(minutes / RECENT_HALF_LIFE);
+        let spread = match minutes > 0.0 {
+            true => (1.0 - worth) * RECENT_HALF_LIFE / (minutes * std::f32::consts::LN_2),
+            false => 1.0,
+        };
         Recent {
-            mined: self.mined * worth + mined,
-            lost: self.lost * worth + mined - kept,
+            mined: self.mined * worth + mined * spread,
+            lost: self.lost * worth + (mined - kept) * spread,
         }
     }
 }
@@ -252,29 +262,9 @@ impl Recent {
 /// What the makeup of each side and its recent mining and losses add to a matchup's curve, beyond
 /// the cost its score already counts, by weights given at each of [`COUNT_MINUTES`].
 enum Counts {
-    /// Between two races: each side's workers, army supply, recent mining and recent losses, each
-    /// with a weight of its own, the second race's taken from the first's log odds.
-    EachSide {
-        first_workers: [f32; COUNT_MINUTES.len()],
-        second_workers: [f32; COUNT_MINUTES.len()],
-        first_army: [f32; COUNT_MINUTES.len()],
-        second_army: [f32; COUNT_MINUTES.len()],
-        first_recent_mined: [f32; COUNT_MINUTES.len()],
-        second_recent_mined: [f32; COUNT_MINUTES.len()],
-        first_recent_lost: [f32; COUNT_MINUTES.len()],
-        second_recent_lost: [f32; COUNT_MINUTES.len()],
-        /// Weights on the supply of each army type named, the others weighing nothing.
-        first_types: &'static [(u16, [f32; COUNT_MINUTES.len()])],
-        second_types: &'static [(u16, [f32; COUNT_MINUTES.len()])],
-        first_near_bases: [f32; COUNT_MINUTES.len()],
-        second_near_bases: [f32; COUNT_MINUTES.len()],
-        first_threat: [f32; COUNT_MINUTES.len()],
-        second_threat: [f32; COUNT_MINUTES.len()],
-        /// Weights on each side's opening's value at the reading's start and two minutes on
-        /// (see [`OPENING_GONE`]).
-        first_opening: [f32; 2],
-        second_opening: [f32; 2],
-    },
+    /// Between two races: each side's weights of its own, the first race's and then the second's,
+    /// the second's taken from the first's log odds.
+    EachSide([SideWeights; 2]),
     /// Between two of one race: the gaps in army supply, recent mining and recent losses, each
     /// scaled the way the scores' gap is ([`amounts_gap`]), and the plain gaps in each army type's
     /// supply, the army near bases and the threat.
@@ -287,6 +277,46 @@ enum Counts {
         threat: [f32; COUNT_MINUTES.len()],
         opening: [f32; 2],
     },
+}
+
+/// The weights on one side's counts in a matchup between two races (see [`Counts::EachSide`]).
+struct SideWeights {
+    workers: [f32; COUNT_MINUTES.len()],
+    army: [f32; COUNT_MINUTES.len()],
+    recent_mined: [f32; COUNT_MINUTES.len()],
+    recent_lost: [f32; COUNT_MINUTES.len()],
+    /// Weights on the supply of each army type named, the others weighing nothing.
+    types: &'static [(u16, [f32; COUNT_MINUTES.len()])],
+    near_bases: [f32; COUNT_MINUTES.len()],
+    threat: [f32; COUNT_MINUTES.len()],
+    /// Weights on the opening's value at the reading's start and two minutes on (see
+    /// [`OPENING_GONE`]).
+    opening: [f32; 2],
+}
+
+impl SideWeights {
+    /// What `side`'s counts add to the log odds of the side these weights are for, each weight read
+    /// off by `at` and the opening's by `opening`.
+    fn log_odds(
+        &self,
+        side: &Side,
+        at: impl Fn(&[f32; COUNT_MINUTES.len()]) -> f32,
+        opening: impl Fn([f32; 2]) -> f32,
+    ) -> f32 {
+        let types: f32 = self
+            .types
+            .iter()
+            .map(|(id, weights)| at(weights) * side.type_supply(*id))
+            .sum();
+        at(&self.workers) * side.workers as f32
+            + at(&self.army) * side.army_supply
+            + at(&self.recent_mined) * side.recent.mined
+            + at(&self.recent_lost) * side.recent.lost
+            + types
+            + at(&self.near_bases) * side.near_bases()
+            + at(&self.threat) * side.threat()
+            + opening(self.opening) * side.opening
+    }
 }
 
 /// How a matchup's scaled gap becomes the chance of winning of the first race it names, at each of
@@ -333,44 +363,48 @@ const ZERG_TERRAN: MatchupCurve = MatchupCurve {
         [
             0.049, 0.000, 0.000, 0.007, 0.036, 0.292, -0.923, -1.842, -1.140, -0.721,
         ],
-        Counts::EachSide {
-            first_workers: [-0.01462, 0.007382, 0.01, 0.01101],
-            second_workers: [0.03472, -0.01801, -0.02668, -0.01147],
-            first_army: [0.02353, 0.02503, 0.01025, 0.00427],
-            second_army: [0.02728, 0.01872, 0.01568, 0.02212],
-            first_recent_mined: [0.001844, 0.0004933, 0.0005362, 0.0007963],
-            second_recent_mined: [0.001136, 0.0009627, 0.0004584, 0.0003739],
-            first_recent_lost: [-0.001471, -0.0004711, -0.0003946, -0.000518],
-            second_recent_lost: [-0.002522, -0.0005278, -0.0005944, -0.0004356],
-            first_types: &[
-                (37, [-0.004534, -0.01091, 0.006644, 0.001765]),
-                (43, [-0.02284, -0.02837, -0.02642, -0.0005131]),
-                (38, [0.01075, -0.004842, -0.01106, -0.006833]),
-                (103, [0.01672, 0.01486, -0.002447, -0.007616]),
-                (47, [-9.223e-05, 0.006242, 0.001413, -0.00641]),
-                (46, [0.0, 0.006033, 0.04065, 0.000127]),
-                (39, [0.0, 0.0194, 0.009835, 0.0005969]),
-            ],
-            second_types: &[
-                (0, [0.002336, 0.01383, -0.01053, -0.007325]),
-                (34, [0.01123, 0.02398, 0.0001795, -0.007584]),
-                (9, [-0.0001345, 0.009625, 0.03669, 0.0004827]),
-                (5, [-0.0008543, -0.0009683, 0.01335, 0.009387]),
-                (2, [-0.009274, 0.001178, 0.002722, -0.008209]),
-                (32, [-0.001129, -0.004855, -0.02347, -0.02022]),
-                (30, [0.000639, 0.004438, 0.003825, 0.003927]),
-                (3, [0.005782, -0.00477, -0.00645, 0.01987]),
-                (11, [0.0005461, 0.009203, 0.01014, -0.01255]),
-                (58, [-0.0005698, -0.01541, -0.02251, 0.002394]),
-                (8, [-0.008575, -0.03611, -0.007275, 0.00342]),
-            ],
-            first_near_bases: [0.07128, 0.0002057, 0.0196, 0.01554],
-            second_near_bases: [0.09797, 0.004759, 0.03606, -0.003999],
-            first_threat: [0.1936, 0.01764, 0.005317, 0.02759],
-            second_threat: [0.0862, 0.05625, -0.038, 0.08482],
-            first_opening: [0.4915, 0.6052],
-            second_opening: [0.433, 0.6038],
-        },
+        Counts::EachSide([
+            SideWeights {
+                workers: [-0.01462, 0.007382, 0.01, 0.01101],
+                army: [0.02353, 0.02503, 0.01025, 0.00427],
+                recent_mined: [0.001844, 0.0004933, 0.0005362, 0.0007963],
+                recent_lost: [-0.001471, -0.0004711, -0.0003946, -0.000518],
+                types: &[
+                    (37, [-0.004534, -0.01091, 0.006644, 0.001765]),
+                    (43, [-0.02284, -0.02837, -0.02642, -0.0005131]),
+                    (38, [0.01075, -0.004842, -0.01106, -0.006833]),
+                    (103, [0.01672, 0.01486, -0.002447, -0.007616]),
+                    (47, [-9.223e-05, 0.006242, 0.001413, -0.00641]),
+                    (46, [0.0, 0.006033, 0.04065, 0.000127]),
+                    (39, [0.0, 0.0194, 0.009835, 0.0005969]),
+                ],
+                near_bases: [0.07128, 0.0002057, 0.0196, 0.01554],
+                threat: [0.1936, 0.01764, 0.005317, 0.02759],
+                opening: [0.4915, 0.6052],
+            },
+            SideWeights {
+                workers: [0.03472, -0.01801, -0.02668, -0.01147],
+                army: [0.02728, 0.01872, 0.01568, 0.02212],
+                recent_mined: [0.001136, 0.0009627, 0.0004584, 0.0003739],
+                recent_lost: [-0.002522, -0.0005278, -0.0005944, -0.0004356],
+                types: &[
+                    (0, [0.002336, 0.01383, -0.01053, -0.007325]),
+                    (34, [0.01123, 0.02398, 0.0001795, -0.007584]),
+                    (9, [-0.0001345, 0.009625, 0.03669, 0.0004827]),
+                    (5, [-0.0008543, -0.0009683, 0.01335, 0.009387]),
+                    (2, [-0.009274, 0.001178, 0.002722, -0.008209]),
+                    (32, [-0.001129, -0.004855, -0.02347, -0.02022]),
+                    (30, [0.000639, 0.004438, 0.003825, 0.003927]),
+                    (3, [0.005782, -0.00477, -0.00645, 0.01987]),
+                    (11, [0.0005461, 0.009203, 0.01014, -0.01255]),
+                    (58, [-0.0005698, -0.01541, -0.02251, 0.002394]),
+                    (8, [-0.008575, -0.03611, -0.007275, 0.00342]),
+                ],
+                near_bases: [0.09797, 0.004759, 0.03606, -0.003999],
+                threat: [0.0862, 0.05625, -0.038, 0.08482],
+                opening: [0.433, 0.6038],
+            },
+        ]),
     )
 };
 
@@ -383,38 +417,42 @@ const ZERG_PROTOSS: MatchupCurve = MatchupCurve {
         [
             0.581, 0.835, 1.188, 1.453, 1.464, 1.512, 0.659, -0.288, 0.216, -0.308,
         ],
-        Counts::EachSide {
-            first_workers: [0.02748, 0.009401, -0.007817, -0.01462],
-            second_workers: [0.06397, -0.01694, -0.03149, -0.03427],
-            first_army: [0.07384, -0.002266, 0.006559, 0.007778],
-            second_army: [-0.02203, 0.03004, 0.0147, 0.002543],
-            first_recent_mined: [0.00174, 0.0007859, 0.0005882, 0.0003995],
-            second_recent_mined: [0.00169, 0.001139, 0.0006503, 0.0006849],
-            first_recent_lost: [-0.001468, -0.0005002, -0.0002288, -0.000362],
-            second_recent_lost: [-0.001729, -0.000346, -0.0003758, -0.000564],
-            first_types: &[
-                (37, [0.007999, 0.01404, 0.01791, 0.00582]),
-                (38, [-0.01106, -0.004408, -0.009274, -0.01263]),
-                (47, [-0.001236, -0.009439, -0.0009779, 0.009088]),
-                (103, [0.001896, 0.0109, -0.007698, -0.008308]),
-                (43, [0.002355, -0.01, -0.02456, -0.02049]),
-            ],
-            second_types: &[
-                (65, [0.008339, -0.01111, -0.01447, 0.0004398]),
-                (60, [-0.002987, -0.01698, -0.02358, 0.005113]),
-                (67, [0.0002972, 0.02197, 0.03976, 0.004338]),
-                (66, [-0.006657, -0.0007217, 0.008871, 0.006105]),
-                (84, [6.436e-06, 0.0009291, -0.002368, -0.01113]),
-                (61, [0.002132, 0.005532, 0.01033, 0.001339]),
-                (68, [0.0003968, 0.01686, 0.008418, -0.009498]),
-            ],
-            first_near_bases: [0.1589, 0.03744, 0.02894, 0.03702],
-            second_near_bases: [0.04249, 0.0135, 0.01069, 0.01449],
-            first_threat: [0.0733, 0.3343, 0.01566, 0.39],
-            second_threat: [0.02981, 0.02699, 0.01058, 0.01905],
-            first_opening: [0.5135, 0.004368],
-            second_opening: [0.5424, -0.09618],
-        },
+        Counts::EachSide([
+            SideWeights {
+                workers: [0.02748, 0.009401, -0.007817, -0.01462],
+                army: [0.07384, -0.002266, 0.006559, 0.007778],
+                recent_mined: [0.00174, 0.0007859, 0.0005882, 0.0003995],
+                recent_lost: [-0.001468, -0.0005002, -0.0002288, -0.000362],
+                types: &[
+                    (37, [0.007999, 0.01404, 0.01791, 0.00582]),
+                    (38, [-0.01106, -0.004408, -0.009274, -0.01263]),
+                    (47, [-0.001236, -0.009439, -0.0009779, 0.009088]),
+                    (103, [0.001896, 0.0109, -0.007698, -0.008308]),
+                    (43, [0.002355, -0.01, -0.02456, -0.02049]),
+                ],
+                near_bases: [0.1589, 0.03744, 0.02894, 0.03702],
+                threat: [0.0733, 0.3343, 0.01566, 0.39],
+                opening: [0.5135, 0.004368],
+            },
+            SideWeights {
+                workers: [0.06397, -0.01694, -0.03149, -0.03427],
+                army: [-0.02203, 0.03004, 0.0147, 0.002543],
+                recent_mined: [0.00169, 0.001139, 0.0006503, 0.0006849],
+                recent_lost: [-0.001729, -0.000346, -0.0003758, -0.000564],
+                types: &[
+                    (65, [0.008339, -0.01111, -0.01447, 0.0004398]),
+                    (60, [-0.002987, -0.01698, -0.02358, 0.005113]),
+                    (67, [0.0002972, 0.02197, 0.03976, 0.004338]),
+                    (66, [-0.006657, -0.0007217, 0.008871, 0.006105]),
+                    (84, [6.436e-06, 0.0009291, -0.002368, -0.01113]),
+                    (61, [0.002132, 0.005532, 0.01033, 0.001339]),
+                    (68, [0.0003968, 0.01686, 0.008418, -0.009498]),
+                ],
+                near_bases: [0.04249, 0.0135, 0.01069, 0.01449],
+                threat: [0.02981, 0.02699, 0.01058, 0.01905],
+                opening: [0.5424, -0.09618],
+            },
+        ]),
     )
 };
 
@@ -427,41 +465,45 @@ const PROTOSS_TERRAN: MatchupCurve = MatchupCurve {
         [
             -0.125, -0.151, -0.406, -0.486, -0.550, -0.996, -1.074, -1.075, -0.702, -1.130,
         ],
-        Counts::EachSide {
-            first_workers: [-0.00763, 0.02293, -0.02533, -0.01029],
-            second_workers: [0.04049, 0.003589, -0.02607, -0.01627],
-            first_army: [-0.001778, 0.02104, 0.01941, 0.02231],
-            second_army: [0.04289, 0.01707, 0.00248, 0.003882],
-            first_recent_mined: [0.0009248, 6.614e-05, 0.0005053, 0.0006888],
-            second_recent_mined: [0.0001585, 0.00043, 0.0005296, 0.001029],
-            first_recent_lost: [-0.001304, -0.0004828, -0.0005995, -0.000389],
-            second_recent_lost: [-0.0006861, -0.0001799, -0.0005333, -0.000395],
-            first_types: &[
-                (66, [-0.003554, -0.02121, -0.02363, -0.006997]),
-                (84, [0.001565, 0.00417, 0.005175, 0.00341]),
-                (65, [-0.022, -0.013, -0.02129, -0.01472]),
-                (69, [0.004448, -0.01314, -0.06335, -0.04881]),
-                (83, [0.002897, -0.02605, -0.04769, -0.02103]),
-                (67, [-0.0004364, -0.006755, -0.03175, -0.02055]),
-                (71, [0.0, 0.02373, 0.05475, 0.003206]),
-                (61, [0.0155, 0.03477, -0.0002942, -0.002841]),
-            ],
-            second_types: &[
-                (2, [-0.00163, -0.002049, 0.005392, 0.005808]),
-                (0, [-0.003654, -0.01834, -0.01638, -0.01333]),
-                (5, [0.009288, 0.002978, 0.004445, 0.02613]),
-                (30, [-0.002733, 0.007359, 0.006473, 0.01488]),
-                (3, [-0.00223, 0.00899, 0.005401, -0.01003]),
-                (9, [-2.632e-05, -0.0006105, -0.001485, 0.002527]),
-                (11, [-0.000263, -0.006827, -0.008527, -0.002043]),
-            ],
-            first_near_bases: [0.08348, 0.02065, 0.02482, 0.01552],
-            second_near_bases: [0.1185, 0.01501, 0.02637, 0.01175],
-            first_threat: [0.08888, 0.08542, 0.002377, 0.02825],
-            second_threat: [0.0968, 0.03701, 0.03042, -0.1135],
-            first_opening: [0.5101, -0.03454],
-            second_opening: [0.7454, 0.4958],
-        },
+        Counts::EachSide([
+            SideWeights {
+                workers: [-0.00763, 0.02293, -0.02533, -0.01029],
+                army: [-0.001778, 0.02104, 0.01941, 0.02231],
+                recent_mined: [0.0009248, 6.614e-05, 0.0005053, 0.0006888],
+                recent_lost: [-0.001304, -0.0004828, -0.0005995, -0.000389],
+                types: &[
+                    (66, [-0.003554, -0.02121, -0.02363, -0.006997]),
+                    (84, [0.001565, 0.00417, 0.005175, 0.00341]),
+                    (65, [-0.022, -0.013, -0.02129, -0.01472]),
+                    (69, [0.004448, -0.01314, -0.06335, -0.04881]),
+                    (83, [0.002897, -0.02605, -0.04769, -0.02103]),
+                    (67, [-0.0004364, -0.006755, -0.03175, -0.02055]),
+                    (71, [0.0, 0.02373, 0.05475, 0.003206]),
+                    (61, [0.0155, 0.03477, -0.0002942, -0.002841]),
+                ],
+                near_bases: [0.08348, 0.02065, 0.02482, 0.01552],
+                threat: [0.08888, 0.08542, 0.002377, 0.02825],
+                opening: [0.5101, -0.03454],
+            },
+            SideWeights {
+                workers: [0.04049, 0.003589, -0.02607, -0.01627],
+                army: [0.04289, 0.01707, 0.00248, 0.003882],
+                recent_mined: [0.0001585, 0.00043, 0.0005296, 0.001029],
+                recent_lost: [-0.0006861, -0.0001799, -0.0005333, -0.000395],
+                types: &[
+                    (2, [-0.00163, -0.002049, 0.005392, 0.005808]),
+                    (0, [-0.003654, -0.01834, -0.01638, -0.01333]),
+                    (5, [0.009288, 0.002978, 0.004445, 0.02613]),
+                    (30, [-0.002733, 0.007359, 0.006473, 0.01488]),
+                    (3, [-0.00223, 0.00899, 0.005401, -0.01003]),
+                    (9, [-2.632e-05, -0.0006105, -0.001485, 0.002527]),
+                    (11, [-0.000263, -0.006827, -0.008527, -0.002043]),
+                ],
+                near_bases: [0.1185, 0.01501, 0.02637, 0.01175],
+                threat: [0.0968, 0.03701, 0.03042, -0.1135],
+                opening: [0.7454, 0.4958],
+            },
+        ]),
     )
 };
 
@@ -543,6 +585,16 @@ const ZERG_ZERG: MatchupCurve = curve(
 pub fn minutes(frame: u32) -> f32 {
     frame as f32 * FRAME_DELAY_MS[FASTEST_SPEED_INDEX as usize] as f32 / 60_000.0
 }
+
+/// The frame `minutes` into a game falls on, to the nearest, at the fastest speed: [`minutes`]'s
+/// inverse.
+fn frame_at(minutes: f32) -> u32 {
+    (minutes * 60_000.0 / FRAME_DELAY_MS[FASTEST_SPEED_INDEX as usize] as f32).round() as u32
+}
+
+/// The last frame a game's structures are logged through for its openings ([`opening_value`]):
+/// five minutes, as late as any matchup's reading begins (a test holds every one to it).
+pub const OPENING_LOG_FRAMES: u32 = 7200;
 
 /// How far `minutes` has come from the first of two minutes to the second, from 0 to 1: 0 before
 /// the first, 1 past the second.
@@ -708,50 +760,13 @@ impl Counts {
                     + at(threat) * (player.threat() - opponent.threat())
                     + opening(*opening_weights) * (player.opening - opponent.opening)
             }
-            Counts::EachSide {
-                first_workers,
-                second_workers,
-                first_army,
-                second_army,
-                first_recent_mined,
-                second_recent_mined,
-                first_recent_lost,
-                second_recent_lost,
-                first_types,
-                second_types,
-                first_near_bases,
-                second_near_bases,
-                first_threat,
-                second_threat,
-                first_opening,
-                second_opening,
-            } => {
+            Counts::EachSide([first_weights, second_weights]) => {
                 let (first, second) = match way > 0.0 {
                     true => (player, opponent),
                     false => (opponent, player),
                 };
-                let types = |weighed: &[(u16, [f32; COUNT_MINUTES.len()])], side: &Side| {
-                    weighed
-                        .iter()
-                        .map(|(id, weights)| at(weights) * side.type_supply(*id))
-                        .sum::<f32>()
-                };
-                way * (at(first_workers) * first.workers as f32
-                    - at(second_workers) * second.workers as f32
-                    + at(first_army) * first.army_supply
-                    - at(second_army) * second.army_supply
-                    + at(first_recent_mined) * first.recent.mined
-                    - at(second_recent_mined) * second.recent.mined
-                    + at(first_recent_lost) * first.recent.lost
-                    - at(second_recent_lost) * second.recent.lost
-                    + types(first_types, first)
-                    - types(second_types, second)
-                    + at(first_near_bases) * first.near_bases()
-                    - at(second_near_bases) * second.near_bases()
-                    + at(first_threat) * first.threat()
-                    - at(second_threat) * second.threat()
-                    + opening(*first_opening) * first.opening
-                    - opening(*second_opening) * second.opening)
+                way * (first_weights.log_odds(first, at, opening)
+                    - second_weights.log_odds(second, at, opening))
             }
         }
     }
@@ -804,10 +819,15 @@ pub fn opening_value(
     theirs: (i32, i32),
 ) -> Option<f32> {
     let (curve, _) = matchup(race, opponent)?;
-    let cut = (curve.reads_from * 60_000.0 / FRAME_DELAY_MS[FASTEST_SPEED_INDEX as usize] as f32)
-        .round() as u32;
+    let cut = frame_at(curve.reads_from);
     Some(opening::tree(race, opponent)?.value(started, own, theirs, cut))
 }
+
+/// The least one more base counts for in log odds when a lead is read in bases ([`lead_in_bases`]):
+/// about the hundredth smallest of a thousand late in a game, as a trailing protoss's can fall
+/// below against a zerg, where its workers weigh against it nearly as much as its money and
+/// minerals weigh for it.
+const BASE_WORTH_LEAST: f32 = 0.25;
 
 /// The workers a base counts: one on each of its 8 mineral fields and 3 on its gas.
 const BASE_WORKERS: u32 = 11;
@@ -842,9 +862,10 @@ fn with_base(side: Side) -> Option<Side> {
 /// How many bases `first` is ahead of `second`, `minutes` into the game, behind where negative:
 /// their log odds of winning over what one more established base ([`with_base`]) would add to the
 /// trailing player's. A lead of one base is one the trailing player would close with one more base
-/// of their own, so two players alike but for one base are a base apart exactly. `None` where
-/// [`log_odds`] reads nothing, and where one more base would not raise the trailing player's log
-/// odds, which the curves' weights make no game come near.
+/// of their own, so two players alike but for one base are a base apart exactly. A base counts for
+/// at least [`BASE_WORTH_LEAST`], so a game late enough that one adds next to nothing for the
+/// trailing player does not read as a lead of dozens of bases. `None` where [`log_odds`] reads
+/// nothing.
 pub fn lead_in_bases(minutes: f32, first: Side, second: Side) -> Option<f32> {
     let lead = log_odds(minutes, first, second)?;
     let (trailing, leading) = match lead >= 0.0 {
@@ -853,7 +874,7 @@ pub fn lead_in_bases(minutes: f32, first: Side, second: Side) -> Option<f32> {
     };
     // A player's log odds are the other's negated, so the trailing player's stand at -|lead|.
     let base = log_odds(minutes, with_base(trailing)?, leading)? + lead.abs();
-    (base > 0.0).then(|| lead / base)
+    Some(lead / base.max(BASE_WORTH_LEAST))
 }
 
 #[cfg(test)]
@@ -904,6 +925,30 @@ mod tests {
             recent: Recent { mined, lost },
             ..side
         }
+    }
+
+    #[test]
+    fn a_base_counts_for_at_least_its_least_worth_however_late() {
+        // Late between a zerg and a protoss, on big scores with plenty left to mine and many
+        // workers, one more base for a trailing protoss adds little: its workers weigh against it
+        // as much as its money and minerals weigh for it.
+        let zerg = Side {
+            minerals_left: 70_000.0,
+            workers: 75,
+            ..side(RaceView::Zerg, 41_000.0)
+        };
+        let protoss = Side {
+            minerals_left: 70_000.0,
+            workers: 75,
+            ..side(RaceView::Protoss, 40_000.0)
+        };
+        let lead = log_odds(20.0, zerg, protoss).unwrap();
+        assert!(lead > 0.0, "{lead}");
+        let worth = log_odds(20.0, with_base(protoss).unwrap(), zerg).unwrap() + lead;
+        assert!(worth < BASE_WORTH_LEAST, "{worth}");
+        let bases = lead_in_bases(20.0, zerg, protoss).unwrap();
+        assert!(close(bases, lead / BASE_WORTH_LEAST), "{bases}");
+        assert!(close(lead_in_bases(20.0, protoss, zerg).unwrap(), -bases));
     }
 
     #[test]
@@ -1217,13 +1262,10 @@ mod tests {
             &ZERG_ZERG,
         ] {
             let weighed: Vec<u16> = match &curve.counts {
-                Counts::EachSide {
-                    first_types,
-                    second_types,
-                    ..
-                } => first_types
+                Counts::EachSide([first, second]) => first
+                    .types
                     .iter()
-                    .chain(*second_types)
+                    .chain(second.types)
                     .map(|t| t.0)
                     .collect(),
                 Counts::Gaps { types, .. } => types.iter().map(|t| t.0).collect(),
@@ -1238,16 +1280,7 @@ mod tests {
 
     #[test]
     fn between_two_races_army_types_bases_and_threat_carry_each_sides_own_weights() {
-        let Counts::EachSide {
-            first_types,
-            second_types,
-            first_near_bases,
-            second_near_bases,
-            first_threat,
-            second_threat,
-            ..
-        } = &ZERG_TERRAN.counts
-        else {
+        let Counts::EachSide([first, second]) = &ZERG_TERRAN.counts else {
             panic!("zerg against terran weighs each side's counts");
         };
         let mut zerg_armies = Armies {
@@ -1260,8 +1293,8 @@ mod tests {
             ..Armies::default()
         };
         for (armies, weighed, halves) in [
-            (&mut zerg_armies, first_types, 10),
-            (&mut terran_armies, second_types, 14),
+            (&mut zerg_armies, first.types, 10),
+            (&mut terran_armies, second.types, 14),
         ] {
             for (id, _) in weighed.iter() {
                 let i = WEIGHED_TYPES.iter().position(|w| w == id).unwrap();
@@ -1278,12 +1311,12 @@ mod tests {
         };
         // Thirteen minutes is one of the curve's minutes and one of the counts', third of four.
         let log_odds = ZERG_TERRAN.offset[7]
-            + first_types.iter().map(|(_, w)| w[2] * 5.0).sum::<f32>()
-            - second_types.iter().map(|(_, w)| w[2] * 7.0).sum::<f32>()
-            + first_near_bases[2] * 10.0
-            - second_near_bases[2] * 3.0
-            + first_threat[2] * 6.0
-            - second_threat[2] * 0.0;
+            + first.types.iter().map(|(_, w)| w[2] * 5.0).sum::<f32>()
+            - second.types.iter().map(|(_, w)| w[2] * 7.0).sum::<f32>()
+            + first.near_bases[2] * 10.0
+            - second.near_bases[2] * 3.0
+            + first.threat[2] * 6.0
+            - second.threat[2] * 0.0;
         let chance = win_chance(13.0, zerg, terran).unwrap();
         let expected = 1.0 / (1.0 + (-log_odds).exp());
         assert!(close(chance, expected), "{chance} against {expected}");
@@ -1339,12 +1372,7 @@ mod tests {
 
     #[test]
     fn an_opening_counts_from_the_reading_s_start_and_for_nothing_from_ten_minutes() {
-        let Counts::EachSide {
-            first_opening,
-            second_opening,
-            ..
-        } = &ZERG_TERRAN.counts
-        else {
+        let Counts::EachSide([first, second]) = &ZERG_TERRAN.counts else {
             panic!("zerg against terran weighs each side's counts");
         };
         let (zerg, terran) = (
@@ -1365,16 +1393,16 @@ mod tests {
         };
         assert!(close(
             change(4.0),
-            first_opening[0] * 0.4 + second_opening[0] * 0.2
+            first.opening[0] * 0.4 + second.opening[0] * 0.2
         ));
         assert!(close(
             change(6.0),
-            first_opening[1] * 0.4 + second_opening[1] * 0.2
+            first.opening[1] * 0.4 + second.opening[1] * 0.2
         ));
         // Halfway from six minutes to ten, half of six minutes' weight.
         assert!(close(
             change(8.0),
-            (first_opening[1] * 0.4 + second_opening[1] * 0.2) / 2.0
+            (first.opening[1] * 0.4 + second.opening[1] * 0.2) / 2.0
         ));
         assert_eq!(change(10.0), 0.0);
         assert_eq!(change(15.0), 0.0);
@@ -1386,7 +1414,6 @@ mod tests {
         let theirs = (100, 100);
         // A Barracks at 1:01, then a Factory: at 2:30, and at 4:01, after the reading begins.
         let rax = Started {
-            player: 0,
             frame: 1464,
             unit_id: 111,
             tile: (12, 14),
@@ -1420,6 +1447,26 @@ mod tests {
     }
 
     #[test]
+    fn every_matchups_reading_begins_by_the_last_frame_an_opening_is_logged_through() {
+        for curve in [
+            &ZERG_TERRAN,
+            &ZERG_PROTOSS,
+            &PROTOSS_TERRAN,
+            &TERRAN_TERRAN,
+            &PROTOSS_PROTOSS,
+            &ZERG_ZERG,
+        ] {
+            assert!(
+                frame_at(curve.reads_from) <= OPENING_LOG_FRAMES,
+                "{}",
+                curve.reads_from
+            );
+        }
+        assert_eq!(frame_at(4.0), 5714);
+        assert_eq!(frame_at(5.0), 7143);
+    }
+
+    #[test]
     fn between_terrans_an_opening_counts_for_nothing() {
         let Counts::Gaps { opening, .. } = &TERRAN_TERRAN.counts else {
             panic!("a terran mirror weighs the gaps between the sides");
@@ -1428,50 +1475,46 @@ mod tests {
     }
 
     #[test]
-    fn every_opening_tree_asks_only_about_its_own_inputs() {
-        let races = [RaceView::Zerg, RaceView::Terran, RaceView::Protoss];
-        for race in races {
-            for opponent in races {
-                let tree = opening::tree(race, opponent).unwrap();
-                let inputs = 4 * tree.kinds.len() + tree.pairs.len();
-                assert!(!tree.nodes.is_empty(), "{race:?} against {opponent:?}");
-                for node in tree.nodes {
-                    if let opening::Node::Question {
-                        input, left, right, ..
-                    } = node
-                    {
-                        assert!((*input as usize) < inputs, "{race:?} against {opponent:?}");
-                        assert!((*left as usize) < tree.nodes.len());
-                        assert!((*right as usize) < tree.nodes.len());
-                    }
-                }
-                for (earlier, later) in tree.pairs {
-                    assert!(tree.kinds.contains(earlier) && tree.kinds.contains(later));
-                }
-            }
-        }
-    }
-
-    #[test]
     fn recent_sums_halve_every_minute_and_count_what_was_mined_and_not_kept_as_lost() {
+        // Over a minute, what came in is spread evenly over it: on average worth the mean of
+        // 0.5^age over ages from 0 to 1, 0.5 / ln 2.
+        let spread = 0.5 / std::f32::consts::LN_2;
         let recent = Recent {
             mined: 800.0,
             lost: 200.0,
         }
         .after(1.0, 300.0, 250.0);
-        assert!(close(recent.mined, 700.0), "{recent:?}");
-        assert!(close(recent.lost, 150.0), "{recent:?}");
-        // A thousand a minute, mined in tenths of a minute and all kept, settles at the sum of a
-        // tenth's worth over every age: 100 / (1 - 0.5^0.1), about a minute and a half of it.
-        let steady = (0..600).fold(Recent::default(), |recent, _| {
-            recent.after(0.1, 100.0, 100.0)
-        });
-        let settled = 100.0 / (1.0 - 0.5f32.powf(0.1));
-        assert!(
-            (steady.mined - settled).abs() < 0.5,
-            "{steady:?} against {settled}"
+        assert!(close(recent.mined, 400.0 + 300.0 * spread), "{recent:?}");
+        assert!(close(recent.lost, 100.0 + 50.0 * spread), "{recent:?}");
+        // A thousand a minute, all kept, settles at a thousand over ln 2, about a minute and a half
+        // of it, however finely it is sampled.
+        let settled = 1000.0 / std::f32::consts::LN_2;
+        for (steps, minutes) in [(600, 0.1), (60, 1.0), (6, 10.0)] {
+            let steady = (0..steps).fold(Recent::default(), |recent, _| {
+                recent.after(minutes, 1000.0 * minutes, 1000.0 * minutes)
+            });
+            assert!(
+                (steady.mined - settled).abs() < 0.5,
+                "every {minutes} minutes: {steady:?} against {settled}"
+            );
+            assert!(steady.lost.abs() < 1e-2, "{steady:?}");
+        }
+    }
+
+    #[test]
+    fn a_step_of_no_time_counts_what_came_in_whole() {
+        let recent = Recent {
+            mined: 800.0,
+            lost: 200.0,
+        }
+        .after(0.0, 30.0, 10.0);
+        assert_eq!(
+            recent,
+            Recent {
+                mined: 830.0,
+                lost: 220.0
+            }
         );
-        assert!(steady.lost.abs() < 1e-3, "{steady:?}");
     }
 
     #[test]
@@ -1529,14 +1572,7 @@ mod tests {
 
     #[test]
     fn between_two_races_each_sides_workers_and_army_carry_their_own_weights() {
-        let Counts::EachSide {
-            first_workers,
-            second_workers,
-            first_army,
-            second_army,
-            ..
-        } = &ZERG_TERRAN.counts
-        else {
+        let Counts::EachSide([first, second]) = &ZERG_TERRAN.counts else {
             panic!("zerg against terran weighs each side's counts");
         };
         // Thirteen minutes is one of the curve's minutes and one of the counts', third of four.
@@ -1544,9 +1580,9 @@ mod tests {
             side_with(RaceView::Zerg, 9000.0, 38, 37.5),
             side_with(RaceView::Terran, 9000.0, 45, 47.5),
         );
-        let log_odds = ZERG_TERRAN.offset[7] + first_workers[2] * 38.0 - second_workers[2] * 45.0
-            + first_army[2] * 37.5
-            - second_army[2] * 47.5;
+        let log_odds = ZERG_TERRAN.offset[7] + first.workers[2] * 38.0 - second.workers[2] * 45.0
+            + first.army[2] * 37.5
+            - second.army[2] * 47.5;
         let chance = win_chance(13.0, zerg, terran).unwrap();
         let expected = 1.0 / (1.0 + (-log_odds).exp());
         assert!(close(chance, expected), "{chance} against {expected}");
@@ -1560,14 +1596,7 @@ mod tests {
 
     #[test]
     fn between_two_races_each_sides_recent_mining_and_losses_carry_their_own_weights() {
-        let Counts::EachSide {
-            first_recent_mined,
-            second_recent_mined,
-            first_recent_lost,
-            second_recent_lost,
-            ..
-        } = &PROTOSS_TERRAN.counts
-        else {
+        let Counts::EachSide([first, second]) = &PROTOSS_TERRAN.counts else {
             panic!("protoss against terran weighs each side's counts");
         };
         let protoss = Side {
@@ -1585,10 +1614,10 @@ mod tests {
             ..side(RaceView::Terran, 7000.0)
         };
         // Eight minutes is one of the curve's minutes and one of the counts', second of four.
-        let log_odds = PROTOSS_TERRAN.offset[5] + first_recent_mined[1] * 1800.0
-            - second_recent_mined[1] * 1400.0
-            + first_recent_lost[1] * 600.0
-            - second_recent_lost[1] * 250.0;
+        let log_odds = PROTOSS_TERRAN.offset[5] + first.recent_mined[1] * 1800.0
+            - second.recent_mined[1] * 1400.0
+            + first.recent_lost[1] * 600.0
+            - second.recent_lost[1] * 250.0;
         let chance = win_chance(8.0, protoss, terran).unwrap();
         let expected = 1.0 / (1.0 + (-log_odds).exp());
         assert!(close(chance, expected), "{chance} against {expected}");

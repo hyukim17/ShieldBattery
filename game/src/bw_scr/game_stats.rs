@@ -72,25 +72,8 @@ const MAX_EVENTS: usize = 16 * 1024;
 /// at a few bytes each.
 const MAX_DEATHS: usize = 1 << 16;
 
-/// The last frame an opening is read through: five minutes, when a terran mirror's reading begins,
-/// the latest of any matchup's.
-const OPENING_FRAMES: u32 = 7200;
-
-/// The first building's id in units.dat: every id from it on is a building.
-const FIRST_BUILDING: u16 = 106;
-
 /// The zerg buildings, by unit id: one turning into another is logged as what it is becoming.
 const ZERG_BUILDINGS: std::ops::RangeInclusive<u16> = 130..=149;
-
-/// Command Center, Hatchery, Lair, Hive and Nexus: where a player standing one at the game's start
-/// starts.
-const TOWN_HALLS: [UnitId; 5] = [
-    bw_dat::unit::COMMAND_CENTER,
-    bw_dat::unit::HATCHERY,
-    bw_dat::unit::LAIR,
-    bw_dat::unit::HIVE,
-    bw_dat::unit::NEXUS,
-];
 
 /// How many samples' baselines are kept to compare a re-simulated sample against. A rollback
 /// reaches back a handful of frames, which is never more than a second or two of samples.
@@ -194,8 +177,10 @@ impl Sample {
 }
 
 /// A player's recent mining and losses as `sample`, taken on `frame`, has them: `before`'s, taken
-/// on `before_frame`, faded over the frames between and grown by what was mined since, and lost
-/// since (mined and not kept as owned or banked). The first sample a game has holds nothing yet.
+/// on `before_frame`, carried over the frames between with what was mined since, and lost since
+/// (mined and not kept as owned or banked), spread over them ([`advantage::Recent::after`]), so a
+/// stretch the samples skipped counts as it would sampled. The first sample a game has holds
+/// nothing yet.
 fn recent_since(before: Option<(&Sample, u32)>, sample: &Sample, frame: u32) -> advantage::Recent {
     let Some((before, before_frame)) = before else {
         return advantage::Recent::default();
@@ -212,6 +197,7 @@ fn recent_since(before: Option<(&Sample, u32)>, sample: &Sample, frame: u32) -> 
 #[derive(Copy, Clone, Debug)]
 struct Seen {
     unique_id: u32,
+    player: u8,
     started: Started,
     /// Whether it was there at the game's first sample: where its player starts, and no part of
     /// their opening.
@@ -279,8 +265,8 @@ pub struct GameStats {
     deaths: Vec<Death>,
     /// What the newest samples left behind to be compared against, oldest first.
     baselines: VecDeque<Baseline>,
-    /// Every structure seen through the opening ([`OPENING_FRAMES`]), oldest first, which is what
-    /// an opening is read from ([`advantage::opening_value`]).
+    /// Every structure seen through the opening ([`advantage::OPENING_LOG_FRAMES`]), oldest
+    /// first, which is what an opening is read from ([`advantage::opening_value`]).
     openings: Vec<Seen>,
     /// What each player has on their number keys, replaced whole every sample: a group is what it
     /// is right now, and nothing here is read against what it was.
@@ -474,7 +460,16 @@ impl GameStats {
             .get_or_insert_with(|| snapshot.research.clone());
         let mut players = player_samples(&snapshot, catalog);
         let owned = owned_by_player(&snapshot, research_at_start, &self.taken, catalog);
-        let armies = advantage::armies::<MAX_PLAYERS>(&snapshot.pieces);
+        // The advantage reads a one-on-one only: in a game of more players nobody's army is read,
+        // and working out where every army stands against everyone else's would be for nothing.
+        let players = snapshot
+            .pieces
+            .iter()
+            .fold(0u8, |players, piece| players | 1 << piece.player);
+        let armies = match players.count_ones() <= 2 {
+            true => advantage::armies::<MAX_PLAYERS>(&snapshot.pieces),
+            false => [advantage::Armies::default(); MAX_PLAYERS],
+        };
         // Anything sampled from this frame on was forgotten above, so the newest row is the one
         // before it.
         let before = self.rows.last();
@@ -576,12 +571,12 @@ impl GameStats {
     /// the opening: a building as what it is, a zerg building turning into another as what it is
     /// becoming. Those the game's first sample shows are where each player starts.
     fn record_openings(&mut self, snapshot: &GameSnapshot) {
-        if snapshot.frame > OPENING_FRAMES {
+        if snapshot.frame > advantage::OPENING_LOG_FRAMES {
             return;
         }
         let at_start = self.rows.is_empty();
         for unit in &snapshot.roster {
-            if unit.unit_id.0 < FIRST_BUILDING {
+            if unit.unit_id.0 < advantage::FIRST_BUILDING {
                 continue;
             }
             let unit_id = match ZERG_BUILDINGS.contains(&unit.unit_id.0) {
@@ -599,8 +594,8 @@ impl GameStats {
             if !seen {
                 self.openings.push(Seen {
                     unique_id: unit.unique_id,
+                    player: unit.player,
                     started: Started {
-                        player: unit.player,
                         frame: snapshot.frame,
                         unit_id: unit_id.0,
                         tile: (
@@ -823,8 +818,9 @@ impl<'a> StatsAsOf<'a> {
         {
             return Vec::new();
         }
+        let openings = opening_values(&self.stats.openings, players);
         thinned(self.rows, points)
-            .map(|index| lead_at(&self.rows[index], players, &self.stats.openings))
+            .map(|index| lead_at(&self.rows[index], players, openings))
             .collect()
     }
 
@@ -922,45 +918,49 @@ fn graph_stride(span: u64, points: usize) -> u64 {
 
 /// How many bases the first of two players is ahead of the second in `row`: no value (NaN) before
 /// the matchup's reading begins, and wherever either race is not yet known.
-fn lead_at(row: &SampleRow, players: [(u8, RaceView); 2], openings: &[Seen]) -> f32 {
+fn lead_at(row: &SampleRow, players: [(u8, RaceView); 2], openings: [f32; 2]) -> f32 {
     let [first, second] = sides_at(row, players, openings);
     advantage::lead_in_bases(advantage::minutes(row.frame), first, second).unwrap_or(f32::NAN)
 }
 
-/// Two players' sides as `row` samples them, in the order given, with their openings as
-/// `openings` logs them.
-fn sides_at(
-    row: &SampleRow,
-    players: [(u8, RaceView); 2],
-    openings: &[Seen],
-) -> [advantage::Side; 2] {
+/// What two players' openings are worth ([`advantage::opening_value`]), in the order given, as
+/// `openings` logs them: nothing for a player whose start the log never saw, or while a race is
+/// still a random pick. One value a game, since an opening is read from what was started before
+/// the matchup's reading begins.
+fn opening_values(openings: &[Seen], players: [(u8, RaceView); 2]) -> [f32; 2] {
     let start = |player: u8| {
         openings
             .iter()
             .find(|seen| {
                 seen.at_start
-                    && seen.started.player == player
-                    && TOWN_HALLS.contains(&UnitId(seen.started.unit_id))
+                    && seen.player == player
+                    && advantage::TOWN_HALLS.contains(&seen.started.unit_id)
             })
             .map(|seen| seen.started.tile)
     };
-    let opening = |(player, race): (u8, RaceView), (other, other_race): (u8, RaceView)| {
+    let value = |(player, race): (u8, RaceView), (other, other_race): (u8, RaceView)| {
         let (Some(own), Some(theirs)) = (start(player), start(other)) else {
             return 0.0;
         };
         let started: Vec<Started> = openings
             .iter()
-            .filter(|seen| !seen.at_start && seen.started.player == player)
+            .filter(|seen| !seen.at_start && seen.player == player)
             .map(|seen| seen.started)
             .collect();
         advantage::opening_value(race, other_race, &started, own, theirs).unwrap_or(0.0)
     };
     let [first, second] = players;
-    let openings = [opening(first, second), opening(second, first)];
-    let mut index = 0;
-    players.map(|(player, race)| {
-        let opening = openings[index];
-        index += 1;
+    [value(first, second), value(second, first)]
+}
+
+/// Two players' sides as `row` samples them, in the order given, with their openings' values.
+fn sides_at(
+    row: &SampleRow,
+    players: [(u8, RaceView); 2],
+    openings: [f32; 2],
+) -> [advantage::Side; 2] {
+    std::array::from_fn(|i| {
+        let (player, race) = players[i];
         let sample = &row.players[player as usize];
         let value = |minerals: u32, gas: u32| minerals as f32 + gas as f32 / 2.0;
         advantage::Side {
@@ -973,7 +973,7 @@ fn sides_at(
             army_supply: sample.army_supply_halves as f32 / 2.0,
             recent: sample.recent,
             armies: sample.armies,
-            opening,
+            opening: openings[i],
         }
     })
 }
@@ -1478,17 +1478,20 @@ mod tests {
     #[test]
     fn each_sample_carries_on_what_its_player_mined_and_lost_lately() {
         // Player 0 gathers ten of each resource a second, fifteen in minerals with gas at half,
-        // and owns and banks none of it, so all of it counts as lost too.
+        // and owns and banks none of it, so all of it counts as lost too. Each second's fifteen
+        // is spread over the second, so on average worth the mean of 0.5^age over it.
         let mut stats = GameStats::new();
         replay(&mut stats, 1..=2 * MINUTE);
         assert_eq!(
             stats.rows[0].players[0].recent,
             advantage::Recent::default()
         );
-        let worth = 0.5f32.powf(advantage::minutes(SECOND));
+        let second = advantage::minutes(SECOND);
+        let worth = 0.5f32.powf(second);
+        let spread = (1.0 - worth) / (second * std::f32::consts::LN_2);
         let expected = stats.rows[1..]
             .iter()
-            .fold(0.0f32, |held, _| held * worth + 15.0);
+            .fold(0.0f32, |held, _| held * worth + 15.0 * spread);
         let last = stats.rows.last().unwrap().players[0].recent;
         assert!(
             (last.mined - expected).abs() < 1e-2,
@@ -2386,7 +2389,7 @@ mod tests {
         assert!(*richer.last().unwrap() > 0.0, "{richer:?}");
         // And by a real margin: past a 55% chance, as the same row's log odds read it.
         let last = stats.as_of(u32::MAX).rows.last().unwrap();
-        let [first, second] = sides_at(last, players, &stats.openings);
+        let [first, second] = sides_at(last, players, opening_values(&stats.openings, players));
         let log_odds = advantage::log_odds(advantage::minutes(last.frame), first, second).unwrap();
         assert!(log_odds > (55f32 / 45.0).ln(), "{log_odds}");
     }

@@ -436,11 +436,6 @@ fn draw_line_plot(
 
     if let Some(hover) = &hover {
         for (slot, reading) in hover.readings.iter().enumerate() {
-            // A reading past the axis's ends has no place on the plot: its line has left it, and a
-            // dot on the edge would read as the edge's value. The card still gives it.
-            if !(bottom_value..=top_value).contains(&reading.value) {
-                continue;
-            }
             let radius = match hover.nearest == Some(slot) {
                 true => SAMPLE_DOT_NEAR,
                 false => SAMPLE_DOT,

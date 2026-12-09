@@ -355,6 +355,15 @@ pub unsafe fn read_snapshot(
     }
 }
 
+/// Every player's living unit but hallucinations, out of the whole unit array (see
+/// [`read_roster`]).
+fn living_units(units: &UnitArray) -> impl Iterator<Item = Unit> + '_ {
+    (0..units.len() as u32)
+        .filter_map(move |index| units.get_by_index(index))
+        .filter(|unit| unit.sprite().is_some() && unit.order() != order::DIE)
+        .filter(|unit| (unit.player() as usize) < MAX_PLAYERS && !unit.is_hallucination())
+}
+
 /// Every unit alive, sorted by unique id.
 ///
 /// The whole unit array rather than the game's active list, which leaves out units that are only
@@ -366,10 +375,7 @@ pub unsafe fn read_snapshot(
 /// Hallucinations are left out: one killed is no loss, and one standing near a fight takes no part
 /// in it.
 fn read_roster(units: &UnitArray) -> Vec<RosterUnit> {
-    let mut roster = (0..units.len() as u32)
-        .filter_map(|index| units.get_by_index(index))
-        .filter(|unit| unit.sprite().is_some() && unit.order() != order::DIE)
-        .filter(|unit| (unit.player() as usize) < MAX_PLAYERS && !unit.is_hallucination())
+    let mut roster = living_units(units)
         .map(|unit| {
             let position = unit.position();
             RosterUnit {
@@ -390,10 +396,7 @@ fn read_roster(units: &UnitArray) -> Vec<RosterUnit> {
 /// [`advantage::armies`] reads them: each standing where the transport or bunker it is loaded in
 /// stands, whose position a loaded unit's own no longer follows.
 fn read_pieces(units: &UnitArray) -> Vec<advantage::Piece> {
-    (0..units.len() as u32)
-        .filter_map(|index| units.get_by_index(index))
-        .filter(|unit| unit.sprite().is_some() && unit.order() != order::DIE)
-        .filter(|unit| (unit.player() as usize) < MAX_PLAYERS && !unit.is_hallucination())
+    living_units(units)
         .map(|unit| {
             let stands = match unit.in_transport() {
                 true => unit.related().unwrap_or(unit),
@@ -418,10 +421,7 @@ fn read_pieces(units: &UnitArray) -> Vec<advantage::Piece> {
 /// Every unit partway through turning into another, with what it is becoming, out of the same
 /// living units [`read_roster`] reads, hallucinations left out the same way.
 fn read_morphs(units: &UnitArray) -> Vec<Morph> {
-    (0..units.len() as u32)
-        .filter_map(|index| units.get_by_index(index))
-        .filter(|unit| unit.sprite().is_some() && unit.order() != order::DIE)
-        .filter(|unit| (unit.player() as usize) < MAX_PLAYERS && !unit.is_hallucination())
+    living_units(units)
         .filter(|unit| {
             matches!(
                 unit.id(),
@@ -447,15 +447,11 @@ const BUILD_QUEUE_LEN: u8 = 5;
 /// worker's queue holds the building it is on its way to place, which is paid for once placed.
 fn read_queued(units: &UnitArray) -> Vec<Queued> {
     let mut queued = Vec::new();
-    let trainers = (0..units.len() as u32)
-        .filter_map(|index| units.get_by_index(index))
-        .filter(|unit| unit.sprite().is_some() && unit.order() != order::DIE)
-        .filter(|unit| (unit.player() as usize) < MAX_PLAYERS && !unit.is_hallucination())
-        .filter(|unit| {
-            unit.is_completed()
-                && (unit.id().is_building()
-                    || matches!(unit.id(), bw_dat::unit::CARRIER | bw_dat::unit::REAVER))
-        });
+    let trainers = living_units(units).filter(|unit| {
+        unit.is_completed()
+            && (unit.id().is_building()
+                || matches!(unit.id(), bw_dat::unit::CARRIER | bw_dat::unit::REAVER))
+    });
     for unit in trainers {
         // The front of the queue is a unit from the moment it starts, unfinished, and in the
         // roster with the rest; until then it is only paid for.
