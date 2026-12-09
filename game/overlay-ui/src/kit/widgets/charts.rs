@@ -54,9 +54,9 @@ const PROGRESS_HEIGHT: f32 = 6.0;
 /// Height of a two-sided share bar, which has to carry a label-sized gap between its halves.
 const SHARE_HEIGHT: f32 = 10.0;
 
-/// How far a lead axis runs either side of even: at least the first, and further by whole units as
-/// far as the second for a plot whose lead goes past it. A lead past the second leaves the plot.
-const LEAD_LIMITS: (f32, f32) = (1.0, 4.0);
+/// How far a lead axis runs either side of even at least: further, by whole units, as far as the
+/// lead plotted goes.
+const LEAD_LEAST: f32 = 1.0;
 
 /// What a plot's value axis runs over.
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
@@ -68,8 +68,9 @@ pub enum ValueAxis {
     /// scale that moved with the peak would move it.
     Percent,
     /// Evenly either side of 0, for one side's lead over another: the whole unit at or above the
-    /// largest lead plotted, at least 1 and at most 4. Symmetric for the reason a chance's axis is
-    /// fixed: the middle line is then the even point.
+    /// largest lead plotted, at least [`LEAD_LEAST`], so however far a game swings the plot shows
+    /// all of it. Symmetric for the reason a chance's axis is fixed: the middle line is then the
+    /// even point.
     Lead,
 }
 
@@ -80,7 +81,7 @@ impl ValueAxis {
         match self {
             ValueAxis::Counts => nice_ceiling(peak),
             ValueAxis::Percent => 100.0,
-            ValueAxis::Lead => peak.ceil().clamp(LEAD_LIMITS.0, LEAD_LIMITS.1),
+            ValueAxis::Lead => peak.ceil().max(LEAD_LEAST),
         }
     }
 
@@ -356,9 +357,8 @@ fn draw_line_plot(
         ));
     }
 
-    // A line past the axis's ends leaves the plot, where its wash runs on to the edge: a lead too
-    // big to show stays a lead, with no flat line along the edge to pass for a reading.
-    // Clipped half a line outside the plot, so a line lying along an edge keeps its whole stroke.
+    // Clipped half a line outside the plot, so a line lying along an edge keeps its whole stroke
+    // and nothing is drawn past it.
     let clipped = ui.painter_at(plot.expand(LINE_WIDTH_NEAR * 0.5));
     for (slot, line) in series.iter().enumerate() {
         let width = match hover.as_ref().is_some_and(|hover| hover.is_nearest(slot)) {
@@ -1125,7 +1125,7 @@ mod tests {
     }
 
     #[test]
-    fn a_lead_axis_grows_by_whole_units_past_one_and_stops_at_four() {
+    fn a_lead_axis_grows_by_whole_units_past_one_as_far_as_the_lead_goes() {
         assert_eq!(ValueAxis::Lead.top(1.0), 1.0);
         assert_eq!(ValueAxis::Lead.top(1.2), 2.0);
         assert_eq!(ValueAxis::Lead.bottom(1.2), -2.0);
@@ -1133,7 +1133,9 @@ mod tests {
         assert_eq!(ValueAxis::Lead.top(2.3), 3.0);
         assert_eq!(ValueAxis::Lead.bottom(2.3), -3.0);
         assert_eq!(ValueAxis::Lead.top(3.9), 4.0);
-        assert_eq!(ValueAxis::Lead.top(8.6), 4.0);
+        assert_eq!(ValueAxis::Lead.top(8.6), 9.0);
+        assert_eq!(ValueAxis::Lead.bottom(23.2), -24.0);
+        assert_eq!(ValueAxis::Lead.label(-24.0), "-24");
     }
 
     fn lead<'a>(values: &'a [f32]) -> Series<'a> {
