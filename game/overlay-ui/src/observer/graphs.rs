@@ -58,10 +58,10 @@ pub(crate) fn fits(top: f32, floor: f32) -> bool {
 /// that came from.
 #[derive(Copy, Clone, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
 pub enum GraphSeries {
-    /// How far ahead the first of a one-on-one game's two players is, in points, ten to a base,
-    /// read off everything each owns, their bank and their sight of the map
-    /// ([`crate::observer::advantage::lead_in_points`]): "up a base", 10, is a lead one more base
-    /// for the trailing player would close. One line rather than two, since either player's lead is the
+    /// How far ahead the first of a one-on-one game's two players is, in bases, read off everything
+    /// each owns, their bank and their sight of the map
+    /// ([`crate::observer::advantage::lead_in_bases`]): "up a base" is a lead one more base for the
+    /// trailing player would close. One line rather than two, since either player's lead is the
     /// other's negated. The host hands over the first player's lead as their line's values and the
     /// second player's line, with no values, for their name and color, and the panel plots the lead
     /// filled to zero in the color of whoever is ahead.

@@ -56,12 +56,9 @@ const PROGRESS_HEIGHT: f32 = 6.0;
 /// Height of a two-sided share bar, which has to carry a label-sized gap between its halves.
 const SHARE_HEIGHT: f32 = 10.0;
 
-/// The steps a lead axis grows by.
-const LEAD_STEP: f32 = 10.0;
-/// How far a lead axis runs either side of even: at least the first, and further by whole
-/// [`LEAD_STEP`]s as far as the second for a plot whose lead goes past it. A lead past the second
-/// leaves the plot.
-const LEAD_LIMITS: (f32, f32) = (10.0, 40.0);
+/// How far a lead axis runs either side of even: at least the first, and further by whole units as
+/// far as the second for a plot whose lead goes past it. A lead past the second leaves the plot.
+const LEAD_LIMITS: (f32, f32) = (2.0, 4.0);
 
 /// What a plot's value axis runs over.
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
@@ -72,9 +69,9 @@ pub enum ValueAxis {
     /// axis's middle line is then 50%, which is the one reading a chance is told apart by, and a
     /// scale that moved with the peak would move it.
     Percent,
-    /// Evenly either side of 0, for one side's lead over another in points: the whole
-    /// [`LEAD_STEP`] at or above the largest lead plotted, at least 10 and at most 40. Symmetric
-    /// for the reason a chance's axis is fixed: the middle line is then the even point.
+    /// Evenly either side of 0, for one side's lead over another: 2 either way, or the whole unit at
+    /// or above the largest lead plotted up to 4. Symmetric for the reason a chance's axis is
+    /// fixed: the middle line is then the even point.
     Lead,
 }
 
@@ -85,9 +82,7 @@ impl ValueAxis {
         match self {
             ValueAxis::Counts => nice_ceiling(peak),
             ValueAxis::Percent => 100.0,
-            ValueAxis::Lead => {
-                ((peak / LEAD_STEP).ceil() * LEAD_STEP).clamp(LEAD_LIMITS.0, LEAD_LIMITS.1)
-            }
+            ValueAxis::Lead => peak.ceil().clamp(LEAD_LIMITS.0, LEAD_LIMITS.1),
         }
     }
 
@@ -110,13 +105,13 @@ impl ValueAxis {
 
     /// How a value read off a plot is written in the hover card. A chance is written no nearer
     /// certain than 1% or 99%: the curves a chance comes from only approach either end, so 0% or
-    /// 100% would claim a certainty no reading has. A lead is written as its size in whole points, the
-    /// card naming whose it is. The line is still drawn where the value is.
+    /// 100% would claim a certainty no reading has. A lead is written as its size, the card naming
+    /// whose it is. The line is still drawn where the value is.
     fn reading(self, value: f32) -> String {
         match self {
             ValueAxis::Counts => short_number(value),
             ValueAxis::Percent => format!("{:.0}%", value.clamp(1.0, 99.0)),
-            ValueAxis::Lead => format!("{}", value.abs().round() as i64),
+            ValueAxis::Lead => format!("{:.1}", value.abs()),
         }
     }
 }
@@ -1113,15 +1108,14 @@ mod tests {
     }
 
     #[test]
-    fn a_lead_axis_runs_ten_either_side_of_an_even_zero() {
-        assert_eq!(ValueAxis::Lead.top(3.7), 10.0);
-        assert_eq!(ValueAxis::Lead.bottom(3.7), -10.0);
-        assert_eq!(ValueAxis::Lead.top(0.0), 10.0);
+    fn a_lead_axis_runs_two_either_side_of_an_even_zero() {
+        assert_eq!(ValueAxis::Lead.top(0.37), 2.0);
+        assert_eq!(ValueAxis::Lead.bottom(0.37), -2.0);
         assert_eq!(ValueAxis::Counts.bottom(73.0), 0.0);
         assert_eq!(ValueAxis::Percent.bottom(73.0), 0.0);
-        assert_eq!(ValueAxis::Lead.label(10.0), "10");
+        assert_eq!(ValueAxis::Lead.label(2.0), "2");
         assert_eq!(ValueAxis::Lead.label(0.0), "0");
-        assert_eq!(ValueAxis::Lead.label(-10.0), "-10");
+        assert_eq!(ValueAxis::Lead.label(-2.0), "-2");
         // Zero sits halfway up a plot that runs from -2 to 2.
         assert_eq!(sample_y(plot(), 0.0, (-2.0, 2.0)), 75.0);
         assert_eq!(sample_y(plot(), -2.0, (-2.0, 2.0)), 150.0);
@@ -1129,23 +1123,18 @@ mod tests {
     }
 
     #[test]
-    fn a_lead_read_off_a_plot_is_its_size_in_whole_points() {
-        assert_eq!(ValueAxis::Lead.reading(23.4), "23");
-        assert_eq!(ValueAxis::Lead.reading(-23.4), "23");
-        assert_eq!(ValueAxis::Lead.reading(12.5), "13");
-        assert_eq!(ValueAxis::Lead.reading(-0.4), "0");
+    fn a_lead_read_off_a_plot_is_its_size() {
+        assert_eq!(ValueAxis::Lead.reading(2.34), "2.3");
+        assert_eq!(ValueAxis::Lead.reading(-2.34), "2.3");
     }
 
     #[test]
-    fn a_lead_axis_grows_by_whole_steps_past_ten_and_stops_at_forty() {
-        assert_eq!(ValueAxis::Lead.top(10.0), 10.0);
-        assert_eq!(ValueAxis::Lead.top(12.0), 20.0);
-        assert_eq!(ValueAxis::Lead.bottom(12.0), -20.0);
-        assert_eq!(ValueAxis::Lead.top(20.0), 20.0);
-        assert_eq!(ValueAxis::Lead.top(23.0), 30.0);
-        assert_eq!(ValueAxis::Lead.bottom(23.0), -30.0);
-        assert_eq!(ValueAxis::Lead.top(39.0), 40.0);
-        assert_eq!(ValueAxis::Lead.top(86.0), 40.0);
+    fn a_lead_axis_grows_by_whole_units_past_two_and_stops_at_four() {
+        assert_eq!(ValueAxis::Lead.top(2.0), 2.0);
+        assert_eq!(ValueAxis::Lead.top(2.3), 3.0);
+        assert_eq!(ValueAxis::Lead.bottom(2.3), -3.0);
+        assert_eq!(ValueAxis::Lead.top(3.9), 4.0);
+        assert_eq!(ValueAxis::Lead.top(8.6), 4.0);
     }
 
     fn lead<'a>(values: &'a [f32]) -> Series<'a> {
