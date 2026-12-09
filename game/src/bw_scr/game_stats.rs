@@ -462,11 +462,11 @@ impl GameStats {
         let owned = owned_by_player(&snapshot, research_at_start, &self.taken, catalog);
         // The advantage reads a one-on-one only: in a game of more players nobody's army is read,
         // and working out where every army stands against everyone else's would be for nothing.
-        let players = snapshot
+        let owners = snapshot
             .pieces
             .iter()
-            .fold(0u8, |players, piece| players | 1 << piece.player);
-        let armies = match players.count_ones() <= 2 {
+            .fold(0u8, |owners, piece| owners | 1 << piece.player);
+        let armies = match owners.count_ones() <= 2 {
             true => advantage::armies::<MAX_PLAYERS>(&snapshot.pieces),
             false => [advantage::Armies::default(); MAX_PLAYERS],
         };
