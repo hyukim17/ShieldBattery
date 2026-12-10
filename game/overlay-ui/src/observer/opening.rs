@@ -96,6 +96,11 @@ impl OpeningTree {
                 .iter()
                 .filter(move |structure| structure.frame <= cut && structure.unit_id == kind)
         };
+        let first_at = |kind: u16| {
+            of_kind(kind)
+                .next()
+                .map_or(NEVER, |first| seconds(first.frame))
+        };
         let mut inputs = Vec::with_capacity(4 * self.kinds.len() + self.pairs.len());
         for &kind in self.kinds {
             let mut each = of_kind(kind);
@@ -110,21 +115,9 @@ impl OpeningTree {
                 second.map_or(NEVER, |second| seconds(second.frame)),
             ]);
         }
-        // A kind's first start is its third input.
-        let first_at = |kind: u16| {
-            let index = self
-                .kinds
-                .iter()
-                .position(|&k| k == kind)
-                .expect("a tree's pairs name two of its kinds");
-            inputs[4 * index + 2]
-        };
-        let pairs: Vec<f32> = self
-            .pairs
-            .iter()
-            .map(|&(earlier, later)| f32::from(u8::from(first_at(earlier) < first_at(later))))
-            .collect();
-        inputs.extend(pairs);
+        for &(earlier, later) in self.pairs {
+            inputs.push(f32::from(u8::from(first_at(earlier) < first_at(later))));
+        }
         inputs
     }
 }

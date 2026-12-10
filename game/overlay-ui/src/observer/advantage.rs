@@ -231,9 +231,9 @@ pub fn armies<const PLAYERS: usize>(pieces: &[Piece]) -> [Armies; PLAYERS] {
     })
 }
 
-/// What a side has mined and lost lately, in minerals with gas at half: each amount halving in worth
-/// every [`RECENT_HALF_LIFE`] minutes after it came in, so a steady income settles at one over ln 2,
-/// about one and a half minutes of it.
+/// What a side has mined and lost lately, in minerals with gas at half: each amount halving in
+/// worth every [`RECENT_HALF_LIFE`] minutes after it came in, so a steady income settles at one
+/// over ln 2, about one and a half minutes of it.
 #[derive(Copy, Clone, Debug, Default, PartialEq)]
 pub struct Recent {
     pub mined: f32,
@@ -882,6 +882,15 @@ mod tests {
     use super::*;
 
     const RACES: [RaceView; 3] = [RaceView::Zerg, RaceView::Terran, RaceView::Protoss];
+    /// Every matchup's curve.
+    const CURVES: [&MatchupCurve; 6] = [
+        &ZERG_TERRAN,
+        &ZERG_PROTOSS,
+        &PROTOSS_TERRAN,
+        &TERRAN_TERRAN,
+        &PROTOSS_PROTOSS,
+        &ZERG_ZERG,
+    ];
 
     /// The chance, from 0 to 1, that `player` beats `opponent`: what [`log_odds`] says, as the
     /// chance it is.
@@ -1253,14 +1262,7 @@ mod tests {
 
     #[test]
     fn every_type_a_curve_weighs_is_one_the_armies_count() {
-        for curve in [
-            &ZERG_TERRAN,
-            &ZERG_PROTOSS,
-            &PROTOSS_TERRAN,
-            &TERRAN_TERRAN,
-            &PROTOSS_PROTOSS,
-            &ZERG_ZERG,
-        ] {
+        for curve in CURVES {
             let weighed: Vec<u16> = match &curve.counts {
                 Counts::EachSide([first, second]) => first
                     .types
@@ -1448,14 +1450,7 @@ mod tests {
 
     #[test]
     fn every_matchups_reading_begins_by_the_last_frame_an_opening_is_logged_through() {
-        for curve in [
-            &ZERG_TERRAN,
-            &ZERG_PROTOSS,
-            &PROTOSS_TERRAN,
-            &TERRAN_TERRAN,
-            &PROTOSS_PROTOSS,
-            &ZERG_ZERG,
-        ] {
+        for curve in CURVES {
             assert!(
                 frame_at(curve.reads_from) <= OPENING_LOG_FRAMES,
                 "{}",
