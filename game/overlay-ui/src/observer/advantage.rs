@@ -38,7 +38,11 @@
 //! ([`opening`]): weighed as the reading begins and again two minutes on (more then between a zerg
 //! and a terran, less or even a little the other way in the rest), and then less until it counts
 //! for nothing from ten minutes, by when what the opening was for shows in the rest. Between
-//! terrans it counts for nothing at all, as the games show it adds nothing there.
+//! terrans it counts for nothing at all, as the games show it adds nothing there. Each side's
+//! scouting counts too, in every matchup and for a while longer than the opening: the share of the
+//! other side's standing structures it has had in sight at some sample, which a side under pressure
+//! or kept from scouting is short of. It is weighed from the reading's start and falls to nothing
+//! by thirteen minutes.
 //!
 //! Between two players of one race, the one with more army supply on the same score is ahead:
 //! between protoss and between zergs most around thirteen minutes, between terrans around eight
@@ -53,7 +57,7 @@
 //! the average of games between players rated 1750 or more, who turn a lead into a win more surely
 //! than most. A steepness or offset that would change sign on the way to that rating stops at zero,
 //! and every other weight (workers, army, recent mining and losses, army types, army near bases,
-//! threat, opening and minerals left) is the same at every rating. Nothing here
+//! threat, opening, scouting and minerals left) is the same at every rating. Nothing here
 //! holds for a game with more than two players, which is why only a one-on-one is read at all.
 
 use crate::observer::RaceView;
@@ -89,6 +93,11 @@ const COUNT_MINUTES: [f32; 4] = [4.0, 8.0, 13.0, 20.0];
 /// The minute by which an opening counts for nothing: the weight on it falls in a straight line
 /// from two minutes past the matchup's reading's start to none here.
 const OPENING_GONE: f32 = 10.0;
+
+/// The minutes a side's scouting ([`Side::scouted`]) is weighed at after the reading's start: its
+/// weight falls in a straight line from the reading's start through each of these to none at the
+/// last.
+const SCOUTING_FADE: [f32; 3] = [8.0, 10.0, 13.0];
 
 /// The minutes after which what a side mined or lost counts for half as much in [`Recent`].
 const RECENT_HALF_LIFE: f32 = 1.0;
@@ -267,7 +276,7 @@ enum Counts {
     EachSide([SideWeights; 2]),
     /// Between two of one race: the gaps in army supply, recent mining and recent losses, each
     /// scaled the way the scores' gap is ([`amounts_gap`]), and the plain gaps in each army type's
-    /// supply, the army near bases and the threat.
+    /// supply, the army near bases, the threat, the opening and scouting.
     Gaps {
         army: [f32; COUNT_MINUTES.len()],
         recent_mined: [f32; COUNT_MINUTES.len()],
@@ -276,6 +285,7 @@ enum Counts {
         near_bases: [f32; COUNT_MINUTES.len()],
         threat: [f32; COUNT_MINUTES.len()],
         opening: [f32; 2],
+        scouting: [f32; SCOUTING_FADE.len()],
     },
 }
 
@@ -292,16 +302,20 @@ struct SideWeights {
     /// Weights on the opening's value at the reading's start and two minutes on (see
     /// [`OPENING_GONE`]).
     opening: [f32; 2],
+    /// Weights on [`Side::scouted`] at the reading's start and each of [`SCOUTING_FADE`] but the
+    /// last.
+    scouting: [f32; SCOUTING_FADE.len()],
 }
 
 impl SideWeights {
     /// What `side`'s counts add to the log odds of the side these weights are for, each weight read
-    /// off by `at` and the opening's by `opening`.
+    /// off by `at`, the opening's by `opening` and scouting's by `scouting`.
     fn log_odds(
         &self,
         side: &Side,
         at: impl Fn(&[f32; COUNT_MINUTES.len()]) -> f32,
         opening: impl Fn([f32; 2]) -> f32,
+        scouting: impl Fn(&[f32; SCOUTING_FADE.len()]) -> f32,
     ) -> f32 {
         let types: f32 = self
             .types
@@ -316,6 +330,7 @@ impl SideWeights {
             + at(&self.near_bases) * side.near_bases()
             + at(&self.threat) * side.threat()
             + opening(self.opening) * side.opening
+            + scouting(&self.scouting) * side.scouted
     }
 }
 
@@ -355,153 +370,159 @@ const fn curve(
 }
 
 const ZERG_TERRAN: MatchupCurve = MatchupCurve {
-    minerals_left: 0.00446,
+    minerals_left: 0.00441,
     ..curve(
         [
-            0.0000, 0.1127, 0.1511, 0.2001, 0.1771, 0.1969, 0.1567, 0.1448, 0.1371, 0.1332,
+            0.0000, 0.1117, 0.1489, 0.1973, 0.1737, 0.1940, 0.1547, 0.1448, 0.1372, 0.1331,
         ],
         [
-            0.049, 0.000, 0.000, 0.007, 0.036, 0.292, -0.923, -1.842, -1.140, -0.721,
+            0.000, 0.000, -0.265, 0.000, 0.180, 0.709, -0.510, -1.869, -1.145, -0.703,
         ],
         Counts::EachSide([
             SideWeights {
-                workers: [-0.01462, 0.007382, 0.01, 0.01101],
-                army: [0.02353, 0.02503, 0.01025, 0.00427],
-                recent_mined: [0.001844, 0.0004933, 0.0005362, 0.0007963],
-                recent_lost: [-0.001471, -0.0004711, -0.0003946, -0.000518],
+                workers: [-0.01364, 0.006789, 0.009542, 0.01129],
+                army: [0.02493, 0.02841, 0.01025, 0.004299],
+                recent_mined: [0.001999, 0.0005001, 0.0005472, 0.000791],
+                recent_lost: [-0.001461, -0.0004915, -0.0003977, -0.0005164],
                 types: &[
-                    (37, [-0.004534, -0.01091, 0.006644, 0.001765]),
-                    (43, [-0.02284, -0.02837, -0.02642, -0.0005131]),
-                    (38, [0.01075, -0.004842, -0.01106, -0.006833]),
-                    (103, [0.01672, 0.01486, -0.002447, -0.007616]),
-                    (47, [-9.223e-05, 0.006242, 0.001413, -0.00641]),
-                    (46, [0.0, 0.006033, 0.04065, 0.000127]),
-                    (39, [0.0, 0.0194, 0.009835, 0.0005969]),
+                    (37, [-0.005055, -0.01092, 0.006457, 0.001773]),
+                    (43, [-0.02235, -0.03048, -0.02643, -0.0005225]),
+                    (38, [0.01056, -0.004367, -0.01099, -0.006916]),
+                    (103, [0.01681, 0.01421, -0.003026, -0.007444]),
+                    (47, [3.398e-05, 0.006196, 0.00112, -0.006397]),
+                    (46, [0.0, 0.006107, 0.04069, 7.745e-05]),
+                    (39, [0.0, 0.02077, 0.009897, 0.0005498]),
                 ],
-                near_bases: [0.07128, 0.0002057, 0.0196, 0.01554],
-                threat: [0.1936, 0.01764, 0.005317, 0.02759],
-                opening: [0.4915, 0.6052],
+                near_bases: [0.06128, -0.0006415, 0.0187, 0.01592],
+                threat: [0.1895, 0.01906, 0.004273, 0.02846],
+                opening: [0.4777, 0.6014],
+                scouting: [0.2707, 0.09634, 0.3124],
             },
             SideWeights {
-                workers: [0.03472, -0.01801, -0.02668, -0.01147],
-                army: [0.02728, 0.01872, 0.01568, 0.02212],
-                recent_mined: [0.001136, 0.0009627, 0.0004584, 0.0003739],
-                recent_lost: [-0.002522, -0.0005278, -0.0005944, -0.0004356],
+                workers: [0.03696, -0.02009, -0.02661, -0.01138],
+                army: [0.0281, 0.01921, 0.0157, 0.02208],
+                recent_mined: [0.001142, 0.001051, 0.0004467, 0.0003791],
+                recent_lost: [-0.002414, -0.0005646, -0.000593, -0.0004363],
                 types: &[
-                    (0, [0.002336, 0.01383, -0.01053, -0.007325]),
-                    (34, [0.01123, 0.02398, 0.0001795, -0.007584]),
-                    (9, [-0.0001345, 0.009625, 0.03669, 0.0004827]),
-                    (5, [-0.0008543, -0.0009683, 0.01335, 0.009387]),
-                    (2, [-0.009274, 0.001178, 0.002722, -0.008209]),
-                    (32, [-0.001129, -0.004855, -0.02347, -0.02022]),
-                    (30, [0.000639, 0.004438, 0.003825, 0.003927]),
-                    (3, [0.005782, -0.00477, -0.00645, 0.01987]),
-                    (11, [0.0005461, 0.009203, 0.01014, -0.01255]),
-                    (58, [-0.0005698, -0.01541, -0.02251, 0.002394]),
-                    (8, [-0.008575, -0.03611, -0.007275, 0.00342]),
+                    (0, [0.002919, 0.01329, -0.01045, -0.007313]),
+                    (34, [0.01111, 0.02212, -4.383e-05, -0.00751]),
+                    (9, [-0.0001203, 0.01017, 0.03676, 0.0005021]),
+                    (5, [-0.0006767, -0.0002638, 0.01333, 0.009352]),
+                    (2, [-0.009318, 0.001915, 0.002839, -0.008184]),
+                    (32, [-0.001258, -0.005823, -0.02353, -0.02017]),
+                    (30, [0.0006928, 0.005255, 0.003993, 0.00385]),
+                    (3, [0.006435, -0.001308, -0.006209, 0.01979]),
+                    (11, [0.0005479, 0.008457, 0.00978, -0.0125]),
+                    (58, [-0.0006537, -0.01388, -0.02207, 0.002307]),
+                    (8, [-0.009681, -0.03979, -0.007737, 0.003505]),
                 ],
-                near_bases: [0.09797, 0.004759, 0.03606, -0.003999],
-                threat: [0.0862, 0.05625, -0.038, 0.08482],
-                opening: [0.433, 0.6038],
+                near_bases: [0.09035, -0.0007995, 0.03602, -0.003995],
+                threat: [0.08621, 0.05845, -0.03771, 0.08437],
+                opening: [0.4272, 0.6003],
+                scouting: [0.1682, 0.5422, 0.7199],
             },
         ]),
     )
 };
 
 const ZERG_PROTOSS: MatchupCurve = MatchupCurve {
-    minerals_left: 0.00518,
+    minerals_left: 0.00515,
     ..curve(
         [
-            0.0097, 0.1199, 0.1922, 0.1914, 0.1857, 0.1970, 0.1621, 0.1355, 0.1251, 0.0895,
+            0.0099, 0.1202, 0.1918, 0.1889, 0.1797, 0.1870, 0.1560, 0.1363, 0.1254, 0.0892,
         ],
         [
-            0.581, 0.835, 1.188, 1.453, 1.464, 1.512, 0.659, -0.288, 0.216, -0.308,
+            0.522, 0.706, 1.021, 1.339, 1.397, 1.658, 0.771, -0.267, 0.229, -0.315,
         ],
         Counts::EachSide([
             SideWeights {
-                workers: [0.02748, 0.009401, -0.007817, -0.01462],
-                army: [0.07384, -0.002266, 0.006559, 0.007778],
-                recent_mined: [0.00174, 0.0007859, 0.0005882, 0.0003995],
-                recent_lost: [-0.001468, -0.0005002, -0.0002288, -0.000362],
+                workers: [0.02863, 0.01299, -0.008152, -0.01444],
+                army: [0.0799, 0.0007603, 0.005987, 0.007983],
+                recent_mined: [0.00178, 0.0008535, 0.0005772, 0.0004031],
+                recent_lost: [-0.001587, -0.0005403, -0.0002257, -0.0003632],
                 types: &[
-                    (37, [0.007999, 0.01404, 0.01791, 0.00582]),
-                    (38, [-0.01106, -0.004408, -0.009274, -0.01263]),
-                    (47, [-0.001236, -0.009439, -0.0009779, 0.009088]),
-                    (103, [0.001896, 0.0109, -0.007698, -0.008308]),
-                    (43, [0.002355, -0.01, -0.02456, -0.02049]),
+                    (37, [0.005688, 0.0142, 0.01804, 0.005783]),
+                    (38, [-0.008975, -0.0002692, -0.009224, -0.01262]),
+                    (47, [-0.001137, -0.01201, -0.00144, 0.009126]),
+                    (103, [0.001916, 0.01271, -0.007449, -0.0084]),
+                    (43, [0.002455, -0.01366, -0.02456, -0.02043]),
                 ],
-                near_bases: [0.1589, 0.03744, 0.02894, 0.03702],
-                threat: [0.0733, 0.3343, 0.01566, 0.39],
-                opening: [0.5135, 0.004368],
+                near_bases: [0.1367, 0.03177, 0.02929, 0.03681],
+                threat: [0.07386, 0.3369, 0.01531, 0.3906],
+                opening: [0.5149, -0.003115],
+                scouting: [0.2132, 0.4141, 0.2789],
             },
             SideWeights {
-                workers: [0.06397, -0.01694, -0.03149, -0.03427],
-                army: [-0.02203, 0.03004, 0.0147, 0.002543],
-                recent_mined: [0.00169, 0.001139, 0.0006503, 0.0006849],
-                recent_lost: [-0.001729, -0.000346, -0.0003758, -0.000564],
+                workers: [0.06156, -0.01612, -0.03157, -0.03423],
+                army: [-0.02433, 0.03255, 0.01432, 0.002711],
+                recent_mined: [0.001684, 0.001195, 0.0006408, 0.0006887],
+                recent_lost: [-0.001824, -0.000431, -0.0003727, -0.000565],
                 types: &[
-                    (65, [0.008339, -0.01111, -0.01447, 0.0004398]),
-                    (60, [-0.002987, -0.01698, -0.02358, 0.005113]),
-                    (67, [0.0002972, 0.02197, 0.03976, 0.004338]),
-                    (66, [-0.006657, -0.0007217, 0.008871, 0.006105]),
-                    (84, [6.436e-06, 0.0009291, -0.002368, -0.01113]),
-                    (61, [0.002132, 0.005532, 0.01033, 0.001339]),
-                    (68, [0.0003968, 0.01686, 0.008418, -0.009498]),
+                    (65, [0.01046, -0.01015, -0.01443, 0.0004196]),
+                    (60, [-0.005359, -0.01832, -0.02347, 0.005059]),
+                    (67, [0.0002947, 0.02015, 0.03968, 0.00437]),
+                    (66, [-0.006196, 0.002895, 0.008637, 0.006201]),
+                    (84, [5.2e-06, 0.0009344, -0.002386, -0.01112]),
+                    (61, [0.002018, 0.003585, 0.0098, 0.001381]),
+                    (68, [0.0004495, 0.01763, 0.008939, -0.009582]),
                 ],
-                near_bases: [0.04249, 0.0135, 0.01069, 0.01449],
-                threat: [0.02981, 0.02699, 0.01058, 0.01905],
-                opening: [0.5424, -0.09618],
+                near_bases: [0.03541, 0.006699, 0.01129, 0.01416],
+                threat: [0.02754, 0.02823, 0.01117, 0.01863],
+                opening: [0.55, -0.09318],
+                scouting: [0.1005, 0.7482, 0.4959],
             },
         ]),
     )
 };
 
 const PROTOSS_TERRAN: MatchupCurve = MatchupCurve {
-    minerals_left: 0.00421,
+    minerals_left: 0.00426,
     ..curve(
         [
-            0.0911, 0.1181, 0.1928, 0.1852, 0.1811, 0.1775, 0.1454, 0.1229, 0.1062, 0.1130,
+            0.0913, 0.1273, 0.1941, 0.1863, 0.1823, 0.1747, 0.1420, 0.1228, 0.1062, 0.1128,
         ],
         [
-            -0.125, -0.151, -0.406, -0.486, -0.550, -0.996, -1.074, -1.075, -0.702, -1.130,
+            -0.138, -0.106, -0.267, -0.332, -0.384, -0.747, -0.673, -1.078, -0.702, -1.132,
         ],
         Counts::EachSide([
             SideWeights {
-                workers: [-0.00763, 0.02293, -0.02533, -0.01029],
-                army: [-0.001778, 0.02104, 0.01941, 0.02231],
-                recent_mined: [0.0009248, 6.614e-05, 0.0005053, 0.0006888],
-                recent_lost: [-0.001304, -0.0004828, -0.0005995, -0.000389],
+                workers: [-0.006743, 0.02129, -0.02486, -0.01046],
+                army: [-0.002813, 0.02369, 0.01935, 0.02245],
+                recent_mined: [0.0009883, 4.269e-05, 0.0005039, 0.0006888],
+                recent_lost: [-0.001317, -0.0004017, -0.0006098, -0.0003844],
                 types: &[
-                    (66, [-0.003554, -0.02121, -0.02363, -0.006997]),
-                    (84, [0.001565, 0.00417, 0.005175, 0.00341]),
-                    (65, [-0.022, -0.013, -0.02129, -0.01472]),
-                    (69, [0.004448, -0.01314, -0.06335, -0.04881]),
-                    (83, [0.002897, -0.02605, -0.04769, -0.02103]),
-                    (67, [-0.0004364, -0.006755, -0.03175, -0.02055]),
-                    (71, [0.0, 0.02373, 0.05475, 0.003206]),
-                    (61, [0.0155, 0.03477, -0.0002942, -0.002841]),
+                    (66, [-0.001251, -0.01935, -0.02379, -0.007005]),
+                    (84, [0.001563, 0.00299, 0.005697, 0.003328]),
+                    (65, [-0.02275, -0.01106, -0.0216, -0.01464]),
+                    (69, [0.004121, -0.01543, -0.06386, -0.04875]),
+                    (83, [0.002801, -0.0296, -0.04807, -0.02098]),
+                    (67, [-0.0004395, -0.006143, -0.03187, -0.02057]),
+                    (71, [0.0, 0.02427, 0.05452, 0.003189]),
+                    (61, [0.01448, 0.03398, -0.0003297, -0.002879]),
                 ],
-                near_bases: [0.08348, 0.02065, 0.02482, 0.01552],
-                threat: [0.08888, 0.08542, 0.002377, 0.02825],
-                opening: [0.5101, -0.03454],
+                near_bases: [0.07487, 0.01236, 0.02579, 0.01507],
+                threat: [0.0925, 0.08765, 0.002322, 0.02822],
+                opening: [0.5018, -0.05102],
+                scouting: [0.03356, 0.331, 0.1086],
             },
             SideWeights {
-                workers: [0.04049, 0.003589, -0.02607, -0.01627],
-                army: [0.04289, 0.01707, 0.00248, 0.003882],
-                recent_mined: [0.0001585, 0.00043, 0.0005296, 0.001029],
-                recent_lost: [-0.0006861, -0.0001799, -0.0005333, -0.000395],
+                workers: [0.03721, 0.008148, -0.02632, -0.01609],
+                army: [0.04073, 0.02133, 0.00188, 0.004088],
+                recent_mined: [0.0003088, 0.0003245, 0.0005316, 0.001028],
+                recent_lost: [-0.0008797, -0.0001168, -0.0005352, -0.0003946],
                 types: &[
-                    (2, [-0.00163, -0.002049, 0.005392, 0.005808]),
-                    (0, [-0.003654, -0.01834, -0.01638, -0.01333]),
-                    (5, [0.009288, 0.002978, 0.004445, 0.02613]),
-                    (30, [-0.002733, 0.007359, 0.006473, 0.01488]),
-                    (3, [-0.00223, 0.00899, 0.005401, -0.01003]),
-                    (9, [-2.632e-05, -0.0006105, -0.001485, 0.002527]),
-                    (11, [-0.000263, -0.006827, -0.008527, -0.002043]),
+                    (2, [-0.0006308, -0.003691, 0.005944, 0.005663]),
+                    (0, [-0.004676, -0.01696, -0.0166, -0.01322]),
+                    (5, [0.008794, 0.00566, 0.004977, 0.02608]),
+                    (30, [-0.002229, 0.01187, 0.006847, 0.0149]),
+                    (3, [-0.00209, 0.00888, 0.005838, -0.01013]),
+                    (9, [-2.692e-05, -0.0006836, -0.001304, 0.002559]),
+                    (11, [-0.0004345, -0.0116, -0.009853, -0.001985]),
                 ],
-                near_bases: [0.1185, 0.01501, 0.02637, 0.01175],
-                threat: [0.0968, 0.03701, 0.03042, -0.1135],
-                opening: [0.7454, 0.4958],
+                near_bases: [0.1103, 0.005612, 0.02672, 0.01168],
+                threat: [0.09395, 0.03582, 0.03042, -0.114],
+                opening: [0.7407, 0.4625],
+                scouting: [0.3, 0.5989, 0.6816],
             },
         ]),
     )
@@ -513,70 +534,73 @@ const TERRAN_TERRAN: MatchupCurve = MatchupCurve {
     minerals_left: 0.00632,
     ..curve(
         [
-            0.0000, 0.1036, 0.1016, 0.1701, 0.1850, 0.1917, 0.1390, 0.1431, 0.1061, 0.0836,
+            0.0000, 0.1019, 0.0958, 0.1647, 0.1839, 0.1896, 0.1395, 0.1433, 0.1062, 0.0835,
         ],
         EVEN,
         Counts::Gaps {
-            army: [0.02454, 0.1613, -0.02334, 0.1759],
-            recent_mined: [0.07716, -0.003533, -0.00146, 0.0263],
-            recent_lost: [-0.0216, -0.003735, -0.02124, -0.02466],
+            army: [0.006741, 0.175, -0.02823, 0.178],
+            recent_mined: [0.08431, -0.003218, -0.001563, 0.02633],
+            recent_lost: [-0.02605, -0.001735, -0.02171, -0.02445],
             types: &[
-                (0, [-0.02136, -0.04887, -0.03828, -0.002149]),
-                (2, [-0.003695, 0.001677, -0.001016, -0.01567]),
-                (3, [-0.006771, 0.002605, 0.009647, -0.01452]),
-                (5, [0.01542, 0.01947, 0.006717, 0.01361]),
-                (8, [0.02584, -0.03437, 0.01253, -0.01107]),
-                (11, [0.0001325, -0.008743, -0.04103, -0.01204]),
-                (30, [0.004838, 0.01726, 0.0002294, 0.01058]),
+                (0, [-0.02294, -0.0478, -0.03829, -0.002158]),
+                (2, [-0.002739, 0.00139, -0.0008279, -0.01573]),
+                (3, [-0.006966, 0.003576, 0.009516, -0.01447]),
+                (5, [0.01734, 0.02052, 0.006714, 0.01361]),
+                (8, [0.023, -0.03681, 0.01298, -0.01122]),
+                (11, [-0.0004444, -0.01091, -0.04065, -0.01216]),
+                (30, [0.005913, 0.01888, 0.000138, 0.01062]),
             ],
-            near_bases: [0.09028, -0.001558, 0.02513, 0.01835],
-            threat: [0.0791, 0.02537, 0.007592, -0.006339],
+            near_bases: [0.07231, -0.004309, 0.02579, 0.0181],
+            threat: [0.09563, 0.02329, 0.008568, -0.006792],
             opening: [0.0, 0.0],
+            scouting: [0.2916, 0.3447, -0.04423],
         },
     )
 };
 
 const PROTOSS_PROTOSS: MatchupCurve = curve(
     [
-        0.0450, 0.0691, 0.1299, 0.1593, 0.1953, 0.1984, 0.1722, 0.1511, 0.1144, 0.1799,
+        0.0480, 0.0680, 0.1342, 0.1584, 0.1933, 0.2008, 0.1721, 0.1516, 0.1148, 0.1795,
     ],
     EVEN,
     Counts::Gaps {
-        army: [0.1011, 0.3065, 0.3787, 0.216],
-        recent_mined: [0.02912, 0.01812, 0.02914, 0.04894],
-        recent_lost: [-0.01029, -0.01833, -0.0195, -0.05179],
+        army: [0.08674, 0.3013, 0.3753, 0.2174],
+        recent_mined: [0.03111, 0.01565, 0.02772, 0.04973],
+        recent_lost: [-0.01619, -0.01886, -0.01904, -0.05206],
         types: &[
-            (61, [0.02431, 0.0369, 0.0005339, 0.0009465]),
-            (65, [-0.00922, -0.03023, -0.01041, -0.007475]),
-            (66, [-0.005573, -0.03244, -0.01552, -0.002775]),
-            (67, [0.0003512, 0.01476, 0.03752, 5.364e-06]),
-            (69, [0.005443, 0.00397, -0.02744, -0.01736]),
-            (83, [0.01671, 0.02018, -0.01933, -0.02194]),
-            (84, [0.001025, 0.00499, 0.001015, 0.01708]),
+            (61, [0.02252, 0.03506, 0.0007217, 0.0009523]),
+            (65, [-0.009151, -0.02846, -0.01018, -0.007577]),
+            (66, [-0.002462, -0.03008, -0.01525, -0.002861]),
+            (67, [-0.0002085, 0.01805, 0.03816, -0.0001837]),
+            (69, [0.005421, 0.003098, -0.02772, -0.01732]),
+            (83, [0.01733, 0.01933, -0.01946, -0.02179]),
+            (84, [0.001613, -0.002608, -0.0006446, 0.01722]),
         ],
-        near_bases: [0.02205, 0.02269, 0.007486, 0.01575],
-        threat: [0.04648, 0.04777, 0.008371, -0.00196],
-        opening: [0.5141, 0.1583],
+        near_bases: [0.002307, 0.01853, 0.007223, 0.01589],
+        threat: [0.06706, 0.03861, 0.01193, -0.004314],
+        opening: [0.4907, 0.1265],
+        scouting: [0.2968, 0.4376, 0.3501],
     },
 );
 
 const ZERG_ZERG: MatchupCurve = curve(
     [
-        -0.0831, 0.0959, 0.1704, 0.1908, 0.2502, 0.2095, 0.1700, 0.1519, 0.0766, 0.1468,
+        -0.0788, 0.1070, 0.1713, 0.1930, 0.2508, 0.2091, 0.1703, 0.1519, 0.0767, 0.1467,
     ],
     EVEN,
     Counts::Gaps {
-        army: [0.06019, 0.2905, 0.5217, 0.3632],
-        recent_mined: [0.09357, 0.1166, 0.08959, 0.1416],
-        recent_lost: [-0.07867, -0.05537, -0.04485, -0.05682],
+        army: [0.06137, 0.293, 0.5193, 0.3641],
+        recent_mined: [0.0888, 0.1166, 0.08967, 0.1416],
+        recent_lost: [-0.07755, -0.05622, -0.04454, -0.05702],
         types: &[
-            (37, [0.02134, -0.01629, -0.03251, -0.01597]),
-            (43, [-0.0007106, 0.003209, -0.03271, -0.02316]),
-            (47, [0.009563, 0.04478, 0.01169, 0.005448]),
+            (37, [0.02195, -0.01664, -0.03236, -0.01599]),
+            (43, [0.0008358, 0.002747, -0.03253, -0.02322]),
+            (47, [0.009719, 0.04477, 0.01179, 0.005444]),
         ],
-        near_bases: [0.04409, 0.00564, 0.00538, 0.008375],
-        threat: [0.2417, -0.02436, -0.01744, 0.04147],
-        opening: [0.7932, 0.4922],
+        near_bases: [0.03191, 0.00576, 0.005553, 0.008277],
+        threat: [0.2318, -0.02328, -0.01797, 0.04189],
+        opening: [0.8206, 0.5102],
+        scouting: [0.2371, 0.1544, -0.1012],
     },
 );
 
@@ -649,6 +673,10 @@ pub struct Side {
     pub armies: Armies,
     /// What their opening is worth ([`opening_value`]).
     pub opening: f32,
+    /// The share, from 0 to 1, of the other player's standing structures they have had in sight at
+    /// some sample, by count: all of them while the other player has none standing, as after losing
+    /// or leaving everything, which the games the weights are fitted on leave out.
+    pub scouted: f32,
 }
 
 impl Side {
@@ -735,6 +763,14 @@ impl Counts {
                 minutes,
             )
         };
+        let scouting = |&[start, first, second]: &[f32; SCOUTING_FADE.len()]| {
+            let [first_at, second_at, gone] = SCOUTING_FADE;
+            at_minutes(
+                &[reads_from, first_at, second_at, gone],
+                &[start, first, second, 0.0],
+                minutes,
+            )
+        };
         match self {
             Counts::Gaps {
                 army,
@@ -744,6 +780,7 @@ impl Counts {
                 near_bases,
                 threat,
                 opening: opening_weights,
+                scouting: scouting_weights,
             } => {
                 let (mine, theirs) = (player.recent, opponent.recent);
                 let types: f32 = types
@@ -759,14 +796,15 @@ impl Counts {
                     + at(near_bases) * (player.near_bases() - opponent.near_bases())
                     + at(threat) * (player.threat() - opponent.threat())
                     + opening(*opening_weights) * (player.opening - opponent.opening)
+                    + scouting(scouting_weights) * (player.scouted - opponent.scouted)
             }
             Counts::EachSide([first_weights, second_weights]) => {
                 let (first, second) = match way > 0.0 {
                     true => (player, opponent),
                     false => (opponent, player),
                 };
-                way * (first_weights.log_odds(first, at, opening)
-                    - second_weights.log_odds(second, at, opening))
+                way * (first_weights.log_odds(first, at, opening, scouting)
+                    - second_weights.log_odds(second, at, opening, scouting))
             }
         }
     }
@@ -916,6 +954,7 @@ mod tests {
             recent: Recent::default(),
             armies: Armies::default(),
             opening: 0.0,
+            scouted: 0.0,
         }
     }
 
@@ -932,6 +971,14 @@ mod tests {
     fn recently(side: Side, mined: f32, lost: f32) -> Side {
         Side {
             recent: Recent { mined, lost },
+            ..side
+        }
+    }
+
+    /// `side`, having had `share` of the other side's standing structures in sight.
+    fn scouted(side: Side, share: f32) -> Side {
+        Side {
+            scouted: share,
             ..side
         }
     }
@@ -1052,6 +1099,7 @@ mod tests {
             recent: Recent::default(),
             armies: Armies::default(),
             opening: 0.0,
+            scouted: 0.0,
         };
         // A terran who has mined nothing and built nothing, on the 50 they began with and seeing 400
         // tiles: half of a bank they were given counts against them, and their sight for them.
@@ -1146,24 +1194,37 @@ mod tests {
 
     #[test]
     fn a_zerg_needs_a_lead_over_a_terran_early_and_can_trail_late() {
-        // On equal scores, with the workers, army supply and recent mining and losses these games
-        // have on average at six minutes and at sixteen.
+        // On equal scores, with the workers, army supply, recent mining and losses and share of
+        // the other side's structures seen that these games have on average at six minutes and at
+        // sixteen.
         let six = win_chance(
             6.0,
-            recently(side_with(RaceView::Zerg, 4700.0, 21, 7.0), 1480.0, 90.0),
-            recently(side_with(RaceView::Terran, 4700.0, 28, 10.0), 1520.0, 85.0),
+            scouted(
+                recently(side_with(RaceView::Zerg, 4700.0, 21, 7.0), 1480.0, 90.0),
+                0.31,
+            ),
+            scouted(
+                recently(side_with(RaceView::Terran, 4700.0, 28, 10.0), 1520.0, 85.0),
+                0.69,
+            ),
         );
         let sixteen = win_chance(
             16.0,
-            recently(
-                side_with(RaceView::Zerg, 15_800.0, 42, 46.0),
-                3090.0,
-                1680.0,
+            scouted(
+                recently(
+                    side_with(RaceView::Zerg, 15_800.0, 42, 46.0),
+                    3090.0,
+                    1680.0,
+                ),
+                0.45,
             ),
-            recently(
-                side_with(RaceView::Terran, 15_800.0, 48, 62.0),
-                2770.0,
-                1280.0,
+            scouted(
+                recently(
+                    side_with(RaceView::Terran, 15_800.0, 48, 62.0),
+                    2770.0,
+                    1280.0,
+                ),
+                0.73,
             ),
         );
         assert!(six.unwrap() < 0.5, "{six:?}");
@@ -1408,6 +1469,39 @@ mod tests {
         ));
         assert_eq!(change(10.0), 0.0);
         assert_eq!(change(15.0), 0.0);
+    }
+
+    #[test]
+    fn scouting_counts_from_the_reading_s_start_and_for_nothing_from_its_last_fade_minute() {
+        let Counts::EachSide([first, second]) = &ZERG_TERRAN.counts else {
+            panic!("zerg against terran weighs each side's counts");
+        };
+        let (zerg, terran) = (side(RaceView::Zerg, 4000.0), side(RaceView::Terran, 4000.0));
+        let change = |minutes: f32| {
+            log_odds(minutes, scouted(zerg, 0.6), scouted(terran, 0.2)).unwrap()
+                - log_odds(minutes, zerg, terran).unwrap()
+        };
+        let (z, t) = (first.scouting, second.scouting);
+        assert!(close(change(4.0), z[0] * 0.6 - t[0] * 0.2));
+        assert!(close(change(SCOUTING_FADE[0]), z[1] * 0.6 - t[1] * 0.2));
+        // Halfway between two of the minutes it is weighed at, halfway between their weights.
+        let halfway = (SCOUTING_FADE[0] + SCOUTING_FADE[1]) / 2.0;
+        assert!(close(
+            change(halfway),
+            (z[1] + z[2]) / 2.0 * 0.6 - (t[1] + t[2]) / 2.0 * 0.2
+        ));
+        let gone = SCOUTING_FADE[SCOUTING_FADE.len() - 1];
+        assert_eq!(change(gone), 0.0);
+        assert_eq!(change(gone + 5.0), 0.0);
+
+        // Between two of one race, by the gap.
+        let Counts::Gaps { scouting, .. } = &ZERG_ZERG.counts else {
+            panic!("a mirror weighs the gaps");
+        };
+        let (one, other) = (side(RaceView::Zerg, 4000.0), side(RaceView::Zerg, 4000.0));
+        let mirrored = log_odds(4.0, scouted(one, 0.6), scouted(other, 0.2)).unwrap()
+            - log_odds(4.0, one, other).unwrap();
+        assert!(close(mirrored, scouting[0] * 0.4));
     }
 
     #[test]

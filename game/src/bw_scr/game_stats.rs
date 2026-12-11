@@ -26,7 +26,7 @@ mod snapshot;
 mod timeline;
 mod unit_value;
 
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 
 use bw_dat::{TechId, UnitId, UpgradeId};
 use overlay_ui::observer::opening::Started;
@@ -149,6 +149,11 @@ pub struct Sample {
     /// What their army is made of and where it stands against everyone else's
     /// ([`advantage::armies`]).
     pub armies: advantage::Armies,
+    /// How many of the other players' standing structures they have had in sight at some sample,
+    /// and how many there are: their scouting, as the advantage reads it
+    /// ([`advantage::Side::scouted`]).
+    pub structures_scouted: u32,
+    pub structures_standing: u32,
 }
 
 impl Sample {
@@ -268,6 +273,9 @@ pub struct GameStats {
     /// Every structure seen through the opening ([`advantage::OPENING_LOG_FRAMES`]), oldest
     /// first, which is what an opening is read from ([`advantage::opening_value`]).
     openings: Vec<Seen>,
+    /// Every structure a player has had in sight at some sample, by (that player, its unique id),
+    /// with the frame of the first sample that found it in their sight.
+    scouted: HashMap<(u8, u32), u32>,
     /// What each player has on their number keys, replaced whole every sample: a group is what it
     /// is right now, and nothing here is read against what it was.
     control_groups: [Vec<ControlGroup>; MAX_PLAYERS],
@@ -352,6 +360,7 @@ impl GameStats {
             deaths: Vec::new(),
             baselines: VecDeque::new(),
             openings: Vec::new(),
+            scouted: HashMap::new(),
             control_groups: Default::default(),
             vision: None,
             research_at_start: None,
@@ -470,6 +479,7 @@ impl GameStats {
             true => advantage::armies::<MAX_PLAYERS>(&snapshot.pieces),
             false => [advantage::Armies::default(); MAX_PLAYERS],
         };
+        self.record_scouting(&snapshot);
         // Anything sampled from this frame on was forgotten above, so the newest row is the one
         // before it.
         let before = self.rows.last();
@@ -485,6 +495,8 @@ impl GameStats {
                 frame,
             );
             sample.armies = armies[player];
+            (sample.structures_scouted, sample.structures_standing) =
+                scouting_counts(&self.scouted, &snapshot, player as u8);
         }
         self.record_openings(&snapshot);
         let row = SampleRow { frame, players };
@@ -567,6 +579,20 @@ impl GameStats {
         self.events.drain(..excess);
     }
 
+    /// Logs every structure in a player's sight on `snapshot` that no sample before it had found
+    /// in their sight, the player's own left out.
+    fn record_scouting(&mut self, snapshot: &GameSnapshot) {
+        for structure in &snapshot.sightings {
+            for player in 0..MAX_PLAYERS as u8 {
+                if player != structure.player && structure.seen_by & 1 << player != 0 {
+                    self.scouted
+                        .entry((player, structure.unique_id))
+                        .or_insert(snapshot.frame);
+                }
+            }
+        }
+    }
+
     /// Logs every structure `snapshot` shows that no sample before it showed as its kind, through
     /// the opening: a building as what it is, a zerg building turning into another as what it is
     /// becoming. Those the game's first sample shows are where each player starts.
@@ -613,6 +639,7 @@ impl GameStats {
     /// differently.
     fn forget_from(&mut self, frame: u32) {
         self.openings.retain(|seen| seen.started.frame < frame);
+        self.scouted.retain(|_, &mut seen| seen < frame);
         self.rows
             .truncate(self.rows.partition_point(|row| row.frame < frame));
         // An event judged after it was over can have happened before `frame` and been recorded
@@ -953,6 +980,23 @@ fn opening_values(openings: &[Seen], players: [(u8, RaceView); 2]) -> [f32; 2] {
     [value(first, second), value(second, first)]
 }
 
+/// How many of the other players' structures standing in `snapshot` `player` has had in sight at
+/// some sample, by `scouted` ([`GameStats::record_scouting`]), and how many there are.
+fn scouting_counts(
+    scouted: &HashMap<(u8, u32), u32>,
+    snapshot: &GameSnapshot,
+    player: u8,
+) -> (u32, u32) {
+    snapshot
+        .sightings
+        .iter()
+        .filter(|structure| structure.player != player)
+        .fold((0, 0), |(seen, standing), structure| {
+            let found = scouted.contains_key(&(player, structure.unique_id));
+            (seen + u32::from(found), standing + 1)
+        })
+}
+
 /// Two players' sides as `row` samples them, in the order given, with their openings' values.
 fn sides_at(
     row: &SampleRow,
@@ -974,6 +1018,10 @@ fn sides_at(
             recent: sample.recent,
             armies: sample.armies,
             opening: openings[i],
+            scouted: match sample.structures_standing {
+                0 => 1.0,
+                standing => sample.structures_scouted as f32 / standing as f32,
+            },
         }
     })
 }
@@ -1123,6 +1171,8 @@ fn player_samples(snapshot: &GameSnapshot, catalog: &impl UnitCatalog) -> [Sampl
             tiles_seen: 0,
             recent: advantage::Recent::default(),
             armies: advantage::Armies::default(),
+            structures_scouted: 0,
+            structures_standing: 0,
         }
     })
 }
@@ -1340,7 +1390,7 @@ mod tests {
     use overlay_ui::observer::FightDegree;
 
     use super::snapshot::{
-        BuildingSite, DepotSite, MineralField, Morph, Queued, ResearchLevels, RosterUnit,
+        BuildingSite, DepotSite, MineralField, Morph, Queued, ResearchLevels, RosterUnit, Sighting,
     };
     use super::unit_value::tests::FakeUnits;
     use super::*;
@@ -1372,6 +1422,7 @@ mod tests {
             vision: None,
             roster: Vec::new(),
             pieces: Vec::new(),
+            sightings: Vec::new(),
             morphs: Vec::new(),
             queued: Vec::new(),
             nydus_exits: Vec::new(),
@@ -1601,6 +1652,89 @@ mod tests {
         );
         assert_eq!(stats.openings.len(), 4);
         assert_eq!(stats.openings[3].started.frame, 20 * SECOND);
+    }
+
+    #[test]
+    fn a_structure_once_in_sight_stays_scouted_until_a_rollback_replays_its_sighting() {
+        let sighting = |unique_id, player, seen_by| Sighting {
+            unique_id,
+            player,
+            seen_by,
+        };
+        // Player 1 has two structures: player 0 has the first in sight from ten seconds to twenty,
+        // and the second from twenty-five on. Player 0's own is always in player 1's sight.
+        let game = |frame: u32| {
+            let mut snapshot = snapshot(frame);
+            let first = u8::from((10 * SECOND..20 * SECOND).contains(&frame));
+            let second = u8::from(frame >= 25 * SECOND);
+            snapshot.sightings = vec![
+                sighting(1, 0, 0b10),
+                sighting(2, 1, first),
+                sighting(3, 1, second),
+            ];
+            snapshot
+        };
+        let scouting = |stats: &GameStats, frame: u32, player: usize| {
+            let row = stats.rows.iter().find(|row| row.frame == frame).unwrap();
+            let sample = &row.players[player];
+            (sample.structures_scouted, sample.structures_standing)
+        };
+        let mut stats = GameStats::new();
+        play(&mut stats, 1..=30 * SECOND, Resimulation::MayDiffer, game);
+        assert_eq!(scouting(&stats, 5 * SECOND, 0), (0, 2));
+        assert_eq!(scouting(&stats, 15 * SECOND, 0), (1, 2));
+        // Out of sight again, and still scouted.
+        assert_eq!(scouting(&stats, 22 * SECOND, 0), (1, 2));
+        assert_eq!(scouting(&stats, 30 * SECOND, 0), (2, 2));
+        assert_eq!(scouting(&stats, 30 * SECOND, 1), (1, 1));
+        let players = [(0, RaceView::Zerg), (1, RaceView::Terran)];
+        let row = stats
+            .rows
+            .iter()
+            .find(|row| row.frame == 15 * SECOND)
+            .unwrap();
+        assert_eq!(
+            sides_at(row, players, [0.0; 2]).map(|side| side.scouted),
+            [0.5, 1.0]
+        );
+
+        // Simulated again from eight seconds, the first structure never in sight: its sighting at
+        // ten seconds is forgotten.
+        let never_first = |frame: u32| {
+            let mut snapshot = game(frame);
+            snapshot.sightings[1].seen_by = 0;
+            snapshot
+        };
+        play(
+            &mut stats,
+            8 * SECOND..=30 * SECOND,
+            Resimulation::MayDiffer,
+            never_first,
+        );
+        assert_eq!(scouting(&stats, 15 * SECOND, 0), (0, 2));
+        assert_eq!(scouting(&stats, 30 * SECOND, 0), (1, 2));
+    }
+
+    #[test]
+    fn a_side_with_none_of_the_other_s_structures_standing_has_seen_them_all() {
+        let mut stats = GameStats::new();
+        play(
+            &mut stats,
+            1..=5 * SECOND,
+            Resimulation::MayDiffer,
+            snapshot,
+        );
+        let row = stats.rows.last().unwrap();
+        let sample = &row.players[0];
+        assert_eq!(
+            (sample.structures_scouted, sample.structures_standing),
+            (0, 0)
+        );
+        let players = [(0, RaceView::Zerg), (1, RaceView::Terran)];
+        assert_eq!(
+            sides_at(row, players, [0.0; 2]).map(|side| side.scouted),
+            [1.0, 1.0]
+        );
     }
 
     #[test]

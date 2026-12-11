@@ -824,6 +824,7 @@ fn fake_side(knobs: &Knobs, index: usize, t: f64) -> advantage::Side {
         recent: advantage::Recent::default(),
         armies: advantage::Armies::default(),
         opening: 0.0,
+        scouted: 0.0,
     }
 }
 

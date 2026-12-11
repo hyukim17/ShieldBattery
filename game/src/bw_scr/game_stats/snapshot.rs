@@ -52,6 +52,8 @@ pub struct GameSnapshot {
     pub roster: Vec<RosterUnit>,
     /// The same units as the advantage reads where armies stand (see [`read_pieces`]).
     pub pieces: Vec<advantage::Piece>,
+    /// The structures among the same units, and who has each in sight (see [`read_sightings`]).
+    pub sightings: Vec<Sighting>,
     /// Every unit partway through turning into another, and what it is becoming.
     pub morphs: Vec<Morph>,
     /// Every unit paid for in a building's queue that is not a unit yet.
@@ -96,6 +98,17 @@ pub struct RosterUnit {
     pub completed: bool,
     pub x: i16,
     pub y: i16,
+}
+
+/// A structure alive in the game, and which players have it in sight.
+#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+pub struct Sighting {
+    /// The game's own handle for it, as [`RosterUnit::unique_id`].
+    pub unique_id: u32,
+    pub player: u8,
+    /// A bit for each player who has it in sight: the visibility the game works out for every
+    /// player and sprite each frame, whatever a replay shows.
+    pub seen_by: u8,
 }
 
 /// The numbers the game keeps for one player.
@@ -349,6 +362,7 @@ pub unsafe fn read_snapshot(
         vision: tile_flags.map(MapVision::read),
         roster: read_roster(units),
         pieces: read_pieces(units),
+        sightings: read_sightings(units),
         morphs: read_morphs(units),
         queued: read_queued(units),
         nydus_exits: read_nydus_exits(units),
@@ -412,6 +426,18 @@ fn read_pieces(units: &UnitArray) -> Vec<advantage::Piece> {
                 ),
                 supply: unit.id().supply_cost(),
             }
+        })
+        .collect()
+}
+
+/// The [`living_units`] that are structures, each with the players who have it in sight.
+fn read_sightings(units: &UnitArray) -> Vec<Sighting> {
+    living_units(units)
+        .filter(|unit| unit.id().0 >= advantage::FIRST_BUILDING)
+        .map(|unit| Sighting {
+            unique_id: units.to_unique_id(unit),
+            player: unit.player(),
+            seen_by: unit.sprite().map_or(0, |sprite| sprite.visibility_mask()),
         })
         .collect()
 }
