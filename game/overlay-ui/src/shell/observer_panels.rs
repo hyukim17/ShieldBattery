@@ -573,7 +573,7 @@ impl ObserverPanels {
                         Panel::Production => !view.production.is_empty(),
                         Panel::Economy => !view.economy.is_empty(),
                         Panel::Military => !view.military.is_empty(),
-                        Panel::Graphs => !view.graphs.is_empty(),
+                        Panel::Graphs => view.graphs.has_content(),
                         _ => true,
                     }
             };
@@ -1337,6 +1337,38 @@ mod tests {
             output = frame(shell, Vec::new(), 0.5);
         }
         output
+    }
+
+    #[test]
+    fn the_graphs_stay_up_to_say_why_there_is_nothing_to_plot() {
+        use crate::observer::{GraphGap, GraphSeries};
+
+        let screen = egui::vec2(1920.0, 1080.0);
+        let playback = replay();
+        let mut game = game_with_right_wings();
+        game.graphs.series = GraphSeries::Advantage;
+        game.graphs.lines.clear();
+        let shown = |game: &crate::observer::ObserverView| {
+            let ctx = fresh_ctx();
+            let mut shell = spectating_shell();
+            shell.set_panel_prefs(PanelPrefs {
+                graphs: true,
+                ..PanelPrefs::default()
+            });
+            for step in 1..=4 {
+                let time = f64::from(step) * 0.5;
+                run_watched_frame_at(&mut shell, &ctx, &playback, game, screen, time);
+            }
+            let id = crate::observer::wing_id(crate::shell::Panel::Graphs);
+            ctx.memory(|memory| {
+                memory
+                    .areas()
+                    .visible_last_frame(&egui::LayerId::new(egui::Order::Foreground, id))
+            })
+        };
+        assert!(!shown(&game));
+        game.graphs.gap = Some(GraphGap::NotOneOnOne);
+        assert!(shown(&game));
     }
 
     #[test]

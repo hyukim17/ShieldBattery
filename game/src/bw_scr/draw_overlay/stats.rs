@@ -31,7 +31,7 @@ use crate::bw_scr::unit_health_bars::{is_spellcaster, selection_circle_bottom};
 use crate::game_thread;
 
 use super::{
-    BwVars, FASTEST_GAME_SPEED, has_player_vision, player_has_units, production,
+    BwVars, FASTEST_GAME_SPEED, has_player_vision, mutually_allied, player_has_units, production,
     replay_players_by_team,
 };
 
@@ -717,7 +717,8 @@ impl ObserverViewCache {
             grouping,
         };
         if stale(&cache.graphs, &graphs, prefs.graphs) {
-            cache.view.graphs = build_graphs_view(&cache.players, stats, graphs.series, grouping);
+            cache.view.graphs =
+                build_graphs_view(bw, &cache.players, stats, graphs.series, grouping);
             cache.graphs = Some(graphs);
         }
         // The axis runs to the frame on screen rather than to the last sample.
@@ -895,13 +896,15 @@ fn build_military_view(players: &[StatsPlayer], stats: Option<&StatsAsOf<'_>>) -
 /// four would be four times the work for lines nobody is looking at. The time axis is left to the
 /// caller, since it runs to the frame on screen rather than to the samples.
 fn build_graphs_view(
+    bw: &BwVars,
     players: &[StatsPlayer],
     stats: Option<&StatsAsOf<'_>>,
     series: GraphSeries,
     grouping: Option<GraphGrouping>,
 ) -> GraphsView {
     if series == GraphSeries::Advantage {
-        return build_advantage_view(players, stats);
+        let pair = opponents(players, |a, b| mutually_allied(bw, a as usize, b as usize));
+        return build_advantage_view(pair, stats);
     }
     let of_player = |player: &StatsPlayer| {
         stats
@@ -945,15 +948,32 @@ fn build_graphs_view(
     }
 }
 
+/// The two players of a game of one against one other, or `None` for any other game. `allied` is
+/// whether two players, by id, are allied with each other.
+///
+/// Read from who is allied with whom rather than from [`StatsPlayer::team`]: a Use Map Settings map
+/// can put both players on one force, which makes them one team, and still have them play against
+/// each other.
+fn opponents(
+    players: &[StatsPlayer],
+    allied: impl Fn(u8, u8) -> bool,
+) -> Option<[&StatsPlayer; 2]> {
+    match players {
+        [first, second] if !allied(first.player_id, second.player_id) => Some([first, second]),
+        _ => None,
+    }
+}
+
 /// Builds the graphs panel's view of a game's advantage: how many bases the first player is ahead
 /// of the second, which the panel plots as one line, and the second player's line for their name
 /// and color. Only a game of one player against one other has one: any other game gets the panel's
 /// reason why not.
-fn build_advantage_view(players: &[StatsPlayer], stats: Option<&StatsAsOf<'_>>) -> GraphsView {
-    let pair = match players {
-        [first, second] if first.team != second.team => Some([first, second]),
-        _ => None,
-    };
+///
+/// `pair` is the game's [`opponents`].
+fn build_advantage_view(
+    pair: Option<[&StatsPlayer; 2]>,
+    stats: Option<&StatsAsOf<'_>>,
+) -> GraphsView {
     let (lines, gap) = match pair {
         Some(pair) => {
             let sides = pair.map(|player| (player.player_id, player.race));
@@ -1625,6 +1645,22 @@ mod tests {
             team: None,
             position: None,
         }
+    }
+
+    #[test]
+    fn two_players_are_opponents_unless_they_are_allied_whatever_their_teams() {
+        let pair = |players: &[StatsPlayer], allied: bool| {
+            opponents(players, |_, _| allied).map(|pair| pair.map(|player| player.player_id))
+        };
+        // Both on one force of a Use Map Settings map, playing against each other.
+        assert_eq!(pair(&[player(2, 1), player(3, 1)], false), Some([2, 3]));
+        assert_eq!(pair(&[player(0, 1), player(1, 2)], false), Some([0, 1]));
+        assert_eq!(pair(&[player(2, 1), player(3, 1)], true), None);
+        assert_eq!(
+            pair(&[player(0, 1), player(1, 2), player(2, 3)], false),
+            None
+        );
+        assert_eq!(pair(&[player(0, 1)], false), None);
     }
 
     #[test]

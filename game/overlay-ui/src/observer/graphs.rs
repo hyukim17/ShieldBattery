@@ -223,7 +223,7 @@ impl GraphsView {
     }
 
     /// Whether the panel has anything to show, a plot or the reason there is none.
-    fn has_content(&self) -> bool {
+    pub fn has_content(&self) -> bool {
         !self.is_empty() || self.gap.is_some()
     }
 }
