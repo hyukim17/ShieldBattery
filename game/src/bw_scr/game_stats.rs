@@ -154,6 +154,9 @@ pub struct Sample {
     /// ([`advantage::Side::scouted`]).
     pub structures_scouted: u32,
     pub structures_standing: u32,
+    /// Whether they had left the game or been beaten by then. The game takes away whatever such a
+    /// player had, so none of the rest is a reading of their game any more.
+    pub out: bool,
 }
 
 impl Sample {
@@ -838,6 +841,10 @@ impl<'a> StatsAsOf<'a> {
     /// [`series`](Self::series) reads one player's history at. No value (NaN, which the plot leaves
     /// blank) before the matchup's reading begins, and wherever a race is not yet known to read it
     /// by.
+    ///
+    /// Once either of them is out of the game, by leaving or by being beaten, the lead holds at the
+    /// last sample before then: the game takes away what they had, which no reading of it would
+    /// survive, and the game is decided anyway.
     pub fn advantage_series(&self, players: [(u8, RaceView); 2], points: usize) -> Vec<f32> {
         if players
             .iter()
@@ -846,9 +853,34 @@ impl<'a> StatsAsOf<'a> {
             return Vec::new();
         }
         let openings = opening_values(&self.stats.openings, players);
+        let lead = |row: &SampleRow| lead_at(row, players, openings);
+        let out = |row: &SampleRow| {
+            players
+                .iter()
+                .any(|&(player, _)| row.players[player as usize].out)
+        };
+        // The first sample either player is out in, and the lead every sample from it on reads.
+        let held = self.rows.iter().position(out).map(|first| {
+            let last = first.checked_sub(1).map(|before| lead(&self.rows[before]));
+            (first, last.unwrap_or(f32::NAN))
+        });
         thinned(self.rows, points)
-            .map(|index| lead_at(&self.rows[index], players, openings))
+            .map(|index| match held {
+                Some((first, last)) if index >= first => last,
+                _ => lead(&self.rows[index]),
+            })
             .collect()
+    }
+
+    /// Whether a player has owned anything, or used any supply, at some sample: a slot that never
+    /// has is not one the game was played from, such as one a Use Map Settings map leaves to an
+    /// observer.
+    pub fn fielded(&self, player: u8) -> bool {
+        self.rows.iter().any(|row| {
+            row.players.get(player as usize).is_some_and(|sample| {
+                sample.owned_minerals > 0 || sample.owned_gas > 0 || sample.supply_used > 0
+            })
+        })
     }
 
     /// How far past the point before it the last point of a [`series`](Self::series) no more than
@@ -1173,6 +1205,7 @@ fn player_samples(snapshot: &GameSnapshot, catalog: &impl UnitCatalog) -> [Sampl
             armies: advantage::Armies::default(),
             structures_scouted: 0,
             structures_standing: 0,
+            out: read.out,
         }
     })
 }
@@ -2382,33 +2415,38 @@ mod tests {
         assert_eq!((owned(&stats, 0), owned(&stats, 1)), ((150, 0), (150, 0)));
     }
 
+    /// Two terrans, a command center, a barracks and four SCVs each, and player 0 a marine ahead.
+    fn two_terrans_a_marine_apart(frame: u32) -> GameSnapshot {
+        let mut snapshot = snapshot(frame);
+        for player in 0..2u8 {
+            let base = u32::from(player) * 100;
+            snapshot
+                .roster
+                .push(standing(base, player, unit::COMMAND_CENTER));
+            snapshot
+                .roster
+                .push(standing(base + 1, player, unit::BARRACKS));
+            for worker in 0..4 {
+                snapshot
+                    .roster
+                    .push(standing(base + 10 + worker, player, unit::SCV));
+            }
+        }
+        snapshot.roster.push(standing(50, 0, unit::MARINE));
+        snapshot.roster.sort_unstable_by_key(|unit| unit.unique_id);
+        snapshot
+    }
+
     #[test]
     fn a_lead_is_blank_until_the_reading_begins() {
         let units = FakeUnits::standard();
         let mut stats = GameStats::new();
-        // Two terrans past their start, a barracks each, one of them a marine ahead.
-        let game = |frame: u32| {
-            let mut snapshot = snapshot(frame);
-            for player in 0..2u8 {
-                let base = u32::from(player) * 100;
-                snapshot
-                    .roster
-                    .push(standing(base, player, unit::COMMAND_CENTER));
-                snapshot
-                    .roster
-                    .push(standing(base + 1, player, unit::BARRACKS));
-                for worker in 0..4 {
-                    snapshot
-                        .roster
-                        .push(standing(base + 10 + worker, player, unit::SCV));
-                }
-            }
-            snapshot.roster.push(standing(50, 0, unit::MARINE));
-            snapshot.roster.sort_unstable_by_key(|unit| unit.unique_id);
-            snapshot
-        };
         for frame in (0..=6 * MINUTE).step_by(SECOND as usize) {
-            stats.apply(game(frame), Resimulation::Identical, &units);
+            stats.apply(
+                two_terrans_a_marine_apart(frame),
+                Resimulation::Identical,
+                &units,
+            );
         }
         let players = [(0, RaceView::Terran), (1, RaceView::Terran)];
         let lead = stats.as_of(u32::MAX).advantage_series(players, 1000);
@@ -2419,6 +2457,41 @@ mod tests {
                 .as_of(u32::MAX)
                 .series(0, GraphSeries::Advantage, 1000)
                 .is_empty()
+        );
+    }
+
+    #[test]
+    fn a_lead_holds_at_its_last_reading_once_a_player_is_out() {
+        let units = FakeUnits::standard();
+        let mut stats = GameStats::new();
+        // Player 1 leaves at seven minutes, and the game takes away everything they had.
+        let left = 7 * MINUTE;
+        let game = |frame: u32| {
+            let mut snapshot = two_terrans_a_marine_apart(frame);
+            if frame >= left {
+                snapshot.players[1].out = true;
+                snapshot.roster.retain(|unit| unit.player != 1);
+            }
+            snapshot
+        };
+        for frame in (0..=8 * MINUTE).step_by(SECOND as usize) {
+            stats.apply(game(frame), Resimulation::Identical, &units);
+        }
+        let players = [(0, RaceView::Terran), (1, RaceView::Terran)];
+        // Fewer samples than points, so every one is read: one a second from the first.
+        let lead = stats.as_of(u32::MAX).advantage_series(players, 1000);
+        let leave = (left / SECOND) as usize;
+        let last = lead[leave - 1];
+        assert!(last.is_finite(), "{lead:?}");
+        assert!(lead[leave..].iter().all(|&held| held == last), "{lead:?}");
+        // A replay seeked back to before the leave reads the game as it was then.
+        let before = stats.as_of(left - SECOND).advantage_series(players, 1000);
+        assert_eq!(before.len(), leave);
+        assert!(
+            before
+                .iter()
+                .zip(&lead)
+                .all(|(a, b)| a.to_bits() == b.to_bits())
         );
     }
 
