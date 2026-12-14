@@ -2415,7 +2415,8 @@ mod tests {
         assert_eq!((owned(&stats, 0), owned(&stats, 1)), ((150, 0), (150, 0)));
     }
 
-    /// Two terrans, a command center, a barracks and four SCVs each, and player 0 a marine ahead.
+    /// Two terrans, a command center, a barracks and four SCVs each, and player 0 a marine ahead and,
+    /// as in [`snapshot`], alone in having gathered anything.
     fn two_terrans_a_marine_apart(frame: u32) -> GameSnapshot {
         let mut snapshot = snapshot(frame);
         for player in 0..2u8 {
@@ -2566,6 +2567,9 @@ mod tests {
         // Two terrans alike in everything but the fields at their halls, player 0's the fuller.
         let game = |frame: u32| {
             let mut snapshot = snapshot(frame);
+            // [`snapshot`] gives player 0 alone an income; player 1 mines the same.
+            snapshot.players[1].gathered_minerals = snapshot.players[0].gathered_minerals;
+            snapshot.players[1].gathered_gas = snapshot.players[0].gathered_gas;
             for player in 0..2u8 {
                 let base = u32::from(player) * 100;
                 let hall = (1000 + 2000 * i16::from(player), 1000);
