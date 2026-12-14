@@ -897,8 +897,9 @@ pub(super) fn number_key_digit(key: Key) -> Option<u8> {
 mod tests {
     use egui::{Key, Modifiers, Rect};
 
+    use crate::observer::{GraphGap, GraphSeries};
     use crate::shell::test_support::*;
-    use crate::shell::{Intent, PanelPrefs};
+    use crate::shell::{Intent, Panel, PanelPrefs};
 
     const SMALL_SCREEN: egui::Vec2 = egui::vec2(1280.0, 720.0);
 
@@ -1339,10 +1340,14 @@ mod tests {
         output
     }
 
+    /// Whether `panel`'s wing was on screen in the last frame `ctx` ran.
+    fn wing_drawn(ctx: &egui::Context, panel: Panel) -> bool {
+        let layer = egui::LayerId::new(egui::Order::Foreground, crate::observer::wing_id(panel));
+        ctx.memory(|memory| memory.areas().visible_last_frame(&layer))
+    }
+
     #[test]
     fn the_graphs_stay_up_to_say_why_there_is_nothing_to_plot() {
-        use crate::observer::{GraphGap, GraphSeries};
-
         let screen = egui::vec2(1920.0, 1080.0);
         let playback = replay();
         let mut game = game_with_right_wings();
@@ -1359,12 +1364,7 @@ mod tests {
                 let time = f64::from(step) * 0.5;
                 run_watched_frame_at(&mut shell, &ctx, &playback, game, screen, time);
             }
-            let id = crate::observer::wing_id(crate::shell::Panel::Graphs);
-            ctx.memory(|memory| {
-                memory
-                    .areas()
-                    .visible_last_frame(&egui::LayerId::new(egui::Order::Foreground, id))
-            })
+            wing_drawn(&ctx, Panel::Graphs)
         };
         assert!(!shown(&game));
         game.graphs.gap = Some(GraphGap::NotOneOnOne);
@@ -1373,22 +1373,13 @@ mod tests {
 
     #[test]
     fn the_panel_turned_on_last_keeps_the_room_and_gives_it_back_once_it_goes() {
-        use egui::{Id, LayerId, Order};
-
         let playback = replay();
         let game = game_with_right_wings();
-        let drawn = |ctx: &egui::Context, id: Id| {
-            ctx.memory(|memory| {
-                memory
-                    .areas()
-                    .visible_last_frame(&LayerId::new(Order::Foreground, id))
-            })
-        };
         // Whether military and the graphs are on screen.
         let wings = |ctx: &egui::Context| {
             (
-                drawn(ctx, crate::observer::wing_id(crate::shell::Panel::Military)),
-                drawn(ctx, crate::observer::wing_id(crate::shell::Panel::Graphs)),
+                wing_drawn(ctx, Panel::Military),
+                wing_drawn(ctx, Panel::Graphs),
             )
         };
         let settle = |shell: &mut crate::shell::Shell,

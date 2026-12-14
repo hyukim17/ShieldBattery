@@ -2164,11 +2164,29 @@ fn is_active_player(bw: &BwVars, player_id: usize) -> bool {
     unsafe { matches!((*bw.players.add(player_id)).player_type, 1 | 2) }
 }
 
+/// Whether this slot is someone who played the game, a person or a computer, including one who has
+/// since left it: their numbers stand after they go, and a lead over them is still a lead.
+fn played_in_game(bw: &BwVars, player_id: u8) -> bool {
+    // SAFETY: the player table is the game's, with a slot for every player id below eight, and it
+    // is read on the thread that runs the game.
+    let player_type = unsafe { (*bw.players.add(usize::from(player_id))).player_type };
+    // A computer and a person, then the two types the game marks a slot with once its player has
+    // left.
+    matches!(player_type, 1 | 2 | 10 | 11)
+}
+
 /// Whether this slot is a person rather than a computer or an empty one. The narrower of the two
 /// tests: a computer never loses a connection, so it is never one of the players a game is waiting
 /// on.
 fn is_human_player(bw: &BwVars, player_id: usize) -> bool {
     unsafe { (*bw.players.add(player_id)).player_type == 2 }
+}
+
+/// The side a slot is on by the game's own numbering, which is zero for every slot of a game type
+/// without teams.
+fn game_team(bw: &BwVars, player_id: usize) -> u8 {
+    // SAFETY: the player table is the game's, with a slot for every player id below eight.
+    unsafe { (*bw.players.add(player_id)).team }
 }
 
 /// Which side each of the game's eight slots is on.
@@ -2184,7 +2202,7 @@ fn player_teams(bw: &BwVars) -> [u8; 8] {
         if !is_active_player(bw, player_id) {
             continue;
         }
-        *team = unsafe { (*bw.players.add(player_id)).team };
+        *team = game_team(bw, player_id);
         any_team |= *team != 0;
     }
     if any_team {

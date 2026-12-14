@@ -218,7 +218,7 @@ pub struct GraphsView {
 
 impl GraphsView {
     /// Whether there is anything at all to plot.
-    pub fn is_empty(&self) -> bool {
+    fn is_empty(&self) -> bool {
         self.lines.iter().all(|line| line.values.len() < 2)
     }
 
@@ -243,8 +243,9 @@ pub struct GraphsOutcome {
 }
 
 /// Draws the graphs panel against the right edge of the screen at `top`, fading and sliding it in
-/// and out. Returns nothing at all once it is gone, or before there are two samples to draw a line
-/// between.
+/// and out. Returns nothing at all once it is gone, or while it has nothing to show
+/// ([`GraphsView::has_content`]): no two samples to draw a line between, and no reason to give in
+/// their place.
 ///
 /// The panel ends above `floor`, shortening its plot to do so, and gives way altogether where even
 /// the shortest plot would not: it is the last thing on the right edge, and a plot too short to

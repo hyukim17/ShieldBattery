@@ -31,8 +31,8 @@ use crate::bw_scr::unit_health_bars::{is_spellcaster, selection_circle_bottom};
 use crate::game_thread;
 
 use super::{
-    BwVars, FASTEST_GAME_SPEED, has_player_vision, mutually_allied, player_has_units, production,
-    replay_players_by_team,
+    BwVars, FASTEST_GAME_SPEED, game_team, has_player_vision, mutually_allied, played_in_game,
+    player_has_units, production, replay_players_by_team,
 };
 
 /// The most points one graph line is drawn from.
@@ -85,29 +85,20 @@ fn stats_player(bw: &BwVars, team: u8, player_id: u8) -> StatsPlayer {
     }
 }
 
-/// Everyone who played the game and has since gone out of it, by leaving or by being beaten, and is
-/// not among `players`, the stats wings' players. A slot that never owned anything is not one of
-/// them, whatever has become of it: it was an observer's on a Use Map Settings map.
-///
-/// They are on no side any more, which is team 0, as for every slot the game is not played from.
+/// Everyone who played the game and owned something in it ([`StatsAsOf::fielded`]) whom `players`,
+/// the stats wings' players, leave out: one who has left, been beaten, or lost their last unit a
+/// moment before the game marks them beaten. A slot that never owned anything is none of them,
+/// whatever has become of it: it was an observer's on a Use Map Settings map.
 fn gone_players(bw: &BwVars, players: &[StatsPlayer], stats: &StatsAsOf<'_>) -> Vec<StatsPlayer> {
     (0u8..8)
         .filter(|&player_id| {
-            let listed = players.iter().any(|player| player.player_id == player_id);
-            // SAFETY: the game and its player table are read on the thread that runs them.
-            let out =
-                unsafe { crate::bw_scr::game_stats::player_out(bw.game, bw.players, player_id) };
-            !listed && out && stats.fielded(player_id)
+            played_in_game(bw, player_id)
+                && players.iter().all(|player| player.player_id != player_id)
+                && stats.fielded(player_id)
         })
+        // On none of the sides the wings draw, and nothing reads it.
         .map(|player_id| stats_player(bw, 0, player_id))
         .collect()
-}
-
-/// The side a slot is on by the game's own numbering, which is zero for every slot of a game type
-/// without teams (see [`player_teams`](super::player_teams)).
-fn game_team(bw: &BwVars, player_id: u8) -> u8 {
-    // SAFETY: the player table is the game's, with a slot for every player id below eight.
-    unsafe { (*bw.players.add(usize::from(player_id))).team }
 }
 
 /// Every unit of `players` in the main view, for the on-screen count's health bars and the groups
@@ -937,7 +928,7 @@ fn build_graphs_view(
         let pair = opponents(
             players,
             &gone,
-            |player_id| game_team(bw, player_id),
+            |player_id| game_team(bw, usize::from(player_id)),
             |a, b| mutually_allied(bw, a as usize, b as usize),
         );
         return build_advantage_view(pair, stats);
@@ -986,10 +977,9 @@ fn build_graphs_view(
 
 /// The two players of a game of one against one other, or `None` for any other game.
 ///
-/// `players` are the stats wings' players and `gone` everyone else who played the game and has
-/// since gone out of it ([`gone_players`]). The wings drop a player as they go, but the game was
-/// still one against one, and the lead it ended on is still a lead, so a one-on-one game stays one
-/// after it is decided.
+/// `players` are the stats wings' players and `gone` everyone else who played the game
+/// ([`gone_players`]). The wings drop a player as they go, but the game was still one against one,
+/// and the lead it ended on is still a lead, so a one-on-one game stays one after it is decided.
 ///
 /// The two come in the order of the game's own team numbers, `team` by id, and then by slot,
 /// which is the order the replay lists two players in, and stays theirs when either of them goes.
@@ -1694,12 +1684,20 @@ mod tests {
         }
     }
 
+    /// The ids of [`opponents`]' pair, with every two players `allied` or none.
+    fn pair_ids(
+        players: &[StatsPlayer],
+        gone: &[StatsPlayer],
+        team: impl Fn(u8) -> u8,
+        allied: bool,
+    ) -> Option<[u8; 2]> {
+        opponents(players, gone, team, |_, _| allied)
+            .map(|pair| pair.map(|player| player.player_id))
+    }
+
     #[test]
     fn two_players_are_opponents_unless_they_are_allied_whatever_their_teams() {
-        let pair = |players: &[StatsPlayer], allied: bool| {
-            opponents(players, &[], |_| 0, |_, _| allied)
-                .map(|pair| pair.map(|player| player.player_id))
-        };
+        let pair = |players: &[StatsPlayer], allied: bool| pair_ids(players, &[], |_| 0, allied);
         // Both on one force of a Use Map Settings map, playing against each other.
         assert_eq!(pair(&[player(2, 1), player(3, 1)], false), Some([2, 3]));
         assert_eq!(pair(&[player(0, 1), player(1, 2)], false), Some([0, 1]));
@@ -1714,8 +1712,7 @@ mod tests {
     #[test]
     fn a_one_on_one_keeps_its_two_players_in_their_order_once_one_has_gone() {
         let pair = |players: &[StatsPlayer], gone: &[StatsPlayer], team: fn(u8) -> u8| {
-            opponents(players, gone, team, |_, _| false)
-                .map(|pair| pair.map(|player| player.player_id))
+            pair_ids(players, gone, team, false)
         };
         // The first slot's player has left a melee game, where every slot's game team is zero.
         assert_eq!(pair(&[player(3, 1)], &[player(0, 0)], |_| 0), Some([0, 3]));

@@ -2496,6 +2496,23 @@ mod tests {
     }
 
     #[test]
+    fn a_slot_that_never_owned_anything_was_not_played_from() {
+        let units = FakeUnits::standard();
+        let mut stats = GameStats::new();
+        // Player 2 is an observer's slot: nothing owned and no supply at any sample.
+        for frame in (0..=MINUTE).step_by(SECOND as usize) {
+            stats.apply(
+                two_terrans_a_marine_apart(frame),
+                Resimulation::Identical,
+                &units,
+            );
+        }
+        let stats = stats.as_of(u32::MAX);
+        assert!(stats.fielded(0) && stats.fielded(1));
+        assert!(!stats.fielded(2));
+    }
+
+    #[test]
     fn minerals_left_go_to_the_player_whose_working_town_hall_is_nearest() {
         let field = |x: i16, y: i16| MineralField {
             x,
