@@ -58,6 +58,11 @@ const SHARE_HEIGHT: f32 = 10.0;
 /// lead plotted goes.
 const LEAD_LEAST: f32 = 1.0;
 
+/// How many times over one unit of a lead ([`ValueAxis::Lead`]) multiplies the leader's odds of
+/// winning: a lead of 1 is a 60% chance, about what a pawn up is in a chess evaluation of human
+/// games (Lichess's reads 59%).
+pub const LEAD_UNIT_ODDS: f32 = 1.5;
+
 /// What a plot's value axis runs over.
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
 pub enum ValueAxis {
@@ -67,10 +72,10 @@ pub enum ValueAxis {
     /// axis's middle line is then 50%, which is the one reading a chance is told apart by, and a
     /// scale that moved with the peak would move it.
     Percent,
-    /// Evenly either side of 0, for one side's lead over another: the whole unit at or above the
-    /// largest lead plotted, at least [`LEAD_LEAST`], so however far a game swings the plot shows
-    /// all of it. Symmetric for the reason a chance's axis is fixed: the middle line is then the
-    /// even point.
+    /// Evenly either side of 0, for one side's lead over another, each unit [`LEAD_UNIT_ODDS`]
+    /// times the leader's odds of winning: the whole unit at or above the largest lead plotted, at
+    /// least [`LEAD_LEAST`], so however far a game swings the plot shows all of it. Symmetric for
+    /// the reason a chance's axis is fixed: the middle line is then the even point.
     Lead,
 }
 
@@ -105,12 +110,18 @@ impl ValueAxis {
     /// How a value read off a plot is written in the hover card. A chance is written no nearer
     /// certain than 1% or 99%: the curves a chance comes from only approach either end, so 0% or
     /// 100% would claim a certainty no reading has. A lead is written as its size, the card naming
-    /// whose it is. The line is still drawn where the value is.
+    /// whose it is, and then the leader's chance of winning in parentheses, which is never under
+    /// 50% and for the same reason never over 99%. The line is still drawn where the value is.
     fn reading(self, value: f32) -> String {
         match self {
             ValueAxis::Counts => short_number(value),
             ValueAxis::Percent => format!("{:.0}%", value.clamp(1.0, 99.0)),
-            ValueAxis::Lead => format!("{:.1}", value.abs()),
+            ValueAxis::Lead => {
+                // From the odds against the leader, which only shrink toward 0: the odds for
+                // overflow an f32 past a lead of about 219, and would read NaN.
+                let chance = 100.0 / (1.0 + LEAD_UNIT_ODDS.powf(-value.abs()));
+                format!("{:.1} ({:.0}%)", value.abs(), chance.min(99.0))
+            }
         }
     }
 }
@@ -1114,9 +1125,16 @@ mod tests {
     }
 
     #[test]
-    fn a_lead_read_off_a_plot_is_its_size() {
-        assert_eq!(ValueAxis::Lead.reading(2.34), "2.3");
-        assert_eq!(ValueAxis::Lead.reading(-2.34), "2.3");
+    fn a_lead_read_off_a_plot_is_its_size_and_the_leaders_chance() {
+        // Each unit is 1.5 times the leader's odds: a lead of 1 is 60%, of 2.34 is 72.1%, of 10 is
+        // 98.3%. The chance is the leader's, whichever side leads, and no nearer certain than 99%.
+        assert_eq!(ValueAxis::Lead.reading(1.0), "1.0 (60%)");
+        assert_eq!(ValueAxis::Lead.reading(2.34), "2.3 (72%)");
+        assert_eq!(ValueAxis::Lead.reading(-2.34), "2.3 (72%)");
+        assert_eq!(ValueAxis::Lead.reading(10.0), "10.0 (98%)");
+        assert_eq!(ValueAxis::Lead.reading(20.0), "20.0 (99%)");
+        assert_eq!(ValueAxis::Lead.reading(-0.04), "0.0 (50%)");
+        assert_eq!(ValueAxis::Lead.reading(0.0), "0.0 (50%)");
     }
 
     #[test]

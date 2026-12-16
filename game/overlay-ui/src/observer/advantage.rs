@@ -60,6 +60,7 @@
 //! threat, opening, scouting and minerals left) is the same at every rating. Nothing here
 //! holds for a game with more than two players, which is why only a one-on-one is read at all.
 
+use crate::kit::widgets::LEAD_UNIT_ODDS;
 use crate::observer::RaceView;
 use crate::observer::opening::{self, Started};
 use crate::playback_controls::{FASTEST_SPEED_INDEX, FRAME_DELAY_MS};
@@ -861,17 +862,13 @@ pub fn opening_value(
     Some(opening::tree(race, opponent)?.value(started, own, theirs, cut))
 }
 
-/// How many times over one unit of a lead ([`lead`]) multiplies the leader's odds of winning: a
-/// lead of 1 is a 60% chance, about what a pawn up is in a chess evaluation of human games
-/// (Lichess's reads 59%).
-const LEAD_UNIT_ODDS: f32 = 1.5;
-
 /// How far `first` is ahead of `second`, `minutes` into the game, behind where negative: their log
-/// odds of winning in units that each multiply the leader's odds by 1.5, so a lead of n is odds of
-/// 1.5^n to 1. 1 is a 60% chance, 2 is 69.2%, 4 is 83.5%, 6 is 91.9%, 8 is 96.2% and 10 is 98.3%.
-/// A unit is a chance of winning, the same at every minute and in every matchup, where anything a
-/// player owns is worth more of a chance early than late, and more in one matchup than another.
-/// `None` where [`log_odds`] reads nothing.
+/// odds of winning in units that each multiply the leader's odds by 1.5 ([`LEAD_UNIT_ODDS`], what
+/// the graph's lead axis counts in), so a lead of n is odds of 1.5^n to 1. 1 is a 60% chance, 2 is
+/// 69.2%, 4 is 83.5%, 6 is 91.9%, 8 is 96.2% and 10 is 98.3%. A unit is a chance of winning, the
+/// same at every minute and in every matchup, where anything a player owns is worth more of a
+/// chance early than late, and more in one matchup than another. `None` where [`log_odds`] reads
+/// nothing.
 pub fn lead(minutes: f32, first: Side, second: Side) -> Option<f32> {
     Some(log_odds(minutes, first, second)? / LEAD_UNIT_ODDS.ln())
 }
