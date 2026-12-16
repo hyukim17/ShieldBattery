@@ -1,5 +1,5 @@
 //! Who is ahead in a one-on-one game, read as each player's chance of winning it, and by how much,
-//! as a lead whose every unit doubles the leader's odds ([`lead`]).
+//! as a lead whose every unit multiplies the leader's odds by 1.5 ([`lead`]).
 //!
 //! A player's standing is one number, their score: what everything they own and are making cost,
 //! less what they started the game with, with gas at half the worth of minerals, plus part of their
@@ -861,15 +861,17 @@ pub fn opening_value(
     Some(opening::tree(race, opponent)?.value(started, own, theirs, cut))
 }
 
-/// How many times over one unit of a lead ([`lead`]) multiplies the leader's odds of winning.
-const LEAD_UNIT_ODDS: f32 = 2.0;
+/// How many times over one unit of a lead ([`lead`]) multiplies the leader's odds of winning: a
+/// lead of 1 is a 60% chance, about what a pawn up is in a chess evaluation of human games
+/// (Lichess's reads 59%).
+const LEAD_UNIT_ODDS: f32 = 1.5;
 
 /// How far `first` is ahead of `second`, `minutes` into the game, behind where negative: their log
-/// odds of winning in units that each double the leader's odds, so a lead of n is odds of 2^n to 1.
-/// 1 is a 66.7% chance, 2 is 80%, 3 is 88.9%, 4 is 94.1% and 6 is 98.5%. A unit is a chance of
-/// winning, the same at every minute and in every matchup, where anything a player owns is worth
-/// more of a chance early than late, and more in one matchup than another. `None` where
-/// [`log_odds`] reads nothing.
+/// odds of winning in units that each multiply the leader's odds by 1.5, so a lead of n is odds of
+/// 1.5^n to 1. 1 is a 60% chance, 2 is 69.2%, 4 is 83.5%, 6 is 91.9%, 8 is 96.2% and 10 is 98.3%.
+/// A unit is a chance of winning, the same at every minute and in every matchup, where anything a
+/// player owns is worth more of a chance early than late, and more in one matchup than another.
+/// `None` where [`log_odds`] reads nothing.
 pub fn lead(minutes: f32, first: Side, second: Side) -> Option<f32> {
     Some(log_odds(minutes, first, second)? / LEAD_UNIT_ODDS.ln())
 }
@@ -943,10 +945,10 @@ mod tests {
     }
 
     #[test]
-    fn each_unit_of_a_lead_doubles_the_leaders_odds() {
-        // A lead of n is odds of 2^n to 1, the chance log_odds reads: 1 is 66.7%, 2 is 80%, 3 is
-        // 88.9%, 4 is 94.1%, whatever the minute or the matchup, and either player's lead is the
-        // other's negated.
+    fn each_unit_of_a_lead_multiplies_the_leaders_odds_by_one_and_a_half() {
+        // A lead of n is odds of 1.5^n to 1, the chance log_odds reads: 1 is 60%, 2 is 69.2%, 4 is
+        // 83.5%, 6 is 91.9%, 10 is 98.3%, whatever the minute or the matchup, and either player's
+        // lead is the other's negated.
         let zerg = Side {
             minerals_left: 9000.0,
             ..side_with(RaceView::Zerg, 7600.0, 38, 26.0)
@@ -960,7 +962,7 @@ mod tests {
         for (first, second) in [(zerg, terran), (far_ahead, behind)] {
             for minutes in [6.0, 11.0, 18.0] {
                 let ahead = lead(minutes, first, second).unwrap();
-                let odds = 2f32.powf(ahead);
+                let odds = 1.5f32.powf(ahead);
                 let chance = win_chance(minutes, first, second).unwrap();
                 assert!(
                     close(odds / (odds + 1.0), chance),

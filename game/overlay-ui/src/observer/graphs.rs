@@ -60,11 +60,11 @@ pub(crate) fn fits(top: f32, floor: f32) -> bool {
 pub enum GraphSeries {
     /// How far ahead the first of a one-on-one game's two players is, as
     /// [`crate::observer::advantage`] reads a game ([`crate::observer::advantage::lead`]): each
-    /// unit doubles the leader's odds of winning, so 1 is a 66.7% chance and 2 is 80%. One line
-    /// rather than two, since either player's lead is the other's negated. The host hands over the
-    /// first player's lead as their line's values and the second player's line, with no values,
-    /// for their name and color, and the panel plots the lead filled to zero in the color of
-    /// whoever is ahead.
+    /// unit multiplies the leader's odds of winning by 1.5, so 1 is a 60% chance and 2 is 69.2%.
+    /// One line rather than two, since either player's lead is the other's negated. The host hands
+    /// over the first player's lead as their line's values and the second player's line, with no
+    /// values, for their name and color, and the panel plots the lead filled to zero in the color
+    /// of whoever is ahead.
     Advantage,
     /// What each player's standing army cost to build, in minerals and gas together.
     #[default]

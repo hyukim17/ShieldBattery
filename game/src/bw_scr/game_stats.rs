@@ -836,8 +836,8 @@ impl<'a> StatsAsOf<'a> {
             .collect()
     }
 
-    /// How far the first of two players is ahead of the second, each unit doubling their odds
-    /// ([`advantage::lead`]), behind where negative, read at the same moments
+    /// How far the first of two players is ahead of the second, each unit multiplying their odds by
+    /// 1.5 ([`advantage::lead`]), behind where negative, read at the same moments
     /// [`series`](Self::series) reads one player's history at. No value (NaN, which the plot leaves
     /// blank) before the matchup's reading begins, and wherever a race is not yet known to read it
     /// by.
