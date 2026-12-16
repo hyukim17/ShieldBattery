@@ -1,5 +1,5 @@
 //! Who is ahead in a one-on-one game, read as each player's chance of winning it, and by how much,
-//! as a lead whose every unit multiplies the leader's odds by 1.5 ([`lead`]).
+//! as a lead of how many times over the leader's odds double ([`lead`]).
 //!
 //! A player's standing is one number, their score: what everything they own and are making cost,
 //! less what they started the game with, with gas at half the worth of minerals, plus part of their
@@ -60,7 +60,6 @@
 //! threat, opening, scouting and minerals left) is the same at every rating. Nothing here
 //! holds for a game with more than two players, which is why only a one-on-one is read at all.
 
-use crate::kit::widgets::LEAD_UNIT_ODDS;
 use crate::observer::RaceView;
 use crate::observer::opening::{self, Started};
 use crate::playback_controls::{FASTEST_SPEED_INDEX, FRAME_DELAY_MS};
@@ -862,13 +861,16 @@ pub fn opening_value(
     Some(opening::tree(race, opponent)?.value(started, own, theirs, cut))
 }
 
+/// How many times over one unit of a lead ([`lead`]) multiplies the leader's odds of winning: a
+/// lead is the power of 2 their odds are.
+const LEAD_UNIT_ODDS: f32 = 2.0;
+
 /// How far `first` is ahead of `second`, `minutes` into the game, behind where negative: their log
-/// odds of winning in units that each multiply the leader's odds by 1.5 ([`LEAD_UNIT_ODDS`], what
-/// the graph's lead axis counts in), so a lead of n is odds of 1.5^n to 1. 1 is a 60% chance, 2 is
-/// 69.2%, 4 is 83.5%, 6 is 91.9%, 8 is 96.2% and 10 is 98.3%. A unit is a chance of winning, the
-/// same at every minute and in every matchup, where anything a player owns is worth more of a
-/// chance early than late, and more in one matchup than another. `None` where [`log_odds`] reads
-/// nothing.
+/// odds of winning in units that each double the leader's odds, so a lead of n is odds of 2^n to 1:
+/// 0 is even (1:1), 1 is 2:1 (a 66.7% chance), 2 is 4:1 (80%), 3 is 8:1 (88.9%), 4 is 16:1 (94.1%)
+/// and 7 is 128:1 (99.2%). A unit is a chance of winning, the same at every minute and in every
+/// matchup, where anything a player owns is worth more of a chance early than late, and more in one
+/// matchup than another. `None` where [`log_odds`] reads nothing.
 pub fn lead(minutes: f32, first: Side, second: Side) -> Option<f32> {
     Some(log_odds(minutes, first, second)? / LEAD_UNIT_ODDS.ln())
 }
@@ -942,10 +944,10 @@ mod tests {
     }
 
     #[test]
-    fn each_unit_of_a_lead_multiplies_the_leaders_odds_by_one_and_a_half() {
-        // A lead of n is odds of 1.5^n to 1, the chance log_odds reads: 1 is 60%, 2 is 69.2%, 4 is
-        // 83.5%, 6 is 91.9%, 10 is 98.3%, whatever the minute or the matchup, and either player's
-        // lead is the other's negated.
+    fn a_lead_is_how_many_times_over_the_leaders_odds_double() {
+        // A lead of n is odds of 2^n to 1, the chance log_odds reads: 0 is 1:1 (50%), 1 is 2:1
+        // (66.7%), 2 is 4:1 (80%), 3 is 8:1 (88.9%), whatever the minute or the matchup, and either
+        // player's lead is the other's negated.
         let zerg = Side {
             minerals_left: 9000.0,
             ..side_with(RaceView::Zerg, 7600.0, 38, 26.0)
@@ -959,7 +961,7 @@ mod tests {
         for (first, second) in [(zerg, terran), (far_ahead, behind)] {
             for minutes in [6.0, 11.0, 18.0] {
                 let ahead = lead(minutes, first, second).unwrap();
-                let odds = 1.5f32.powf(ahead);
+                let odds = 2f32.powf(ahead);
                 let chance = win_chance(minutes, first, second).unwrap();
                 assert!(
                     close(odds / (odds + 1.0), chance),
