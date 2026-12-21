@@ -1602,6 +1602,7 @@ mod tests {
                 airborne: false,
                 tile,
                 supply,
+                in_bunker: false,
             };
             snapshot.pieces = vec![
                 piece(1, unit::COMMAND_CENTER, (50, 50), 0),

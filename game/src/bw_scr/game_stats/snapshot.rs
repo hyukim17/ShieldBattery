@@ -425,6 +425,7 @@ fn read_pieces(units: &UnitArray) -> Vec<advantage::Piece> {
                     i32::from(position.y).div_euclid(32),
                 ),
                 supply: unit.id().supply_cost(),
+                in_bunker: unit.in_bunker(),
             }
         })
         .collect()

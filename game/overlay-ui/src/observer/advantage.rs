@@ -29,11 +29,15 @@
 //! for it but between terrans from eight minutes to thirteen, where it counts for next to nothing.
 //! And so does what each side's army is and where it stands ([`Armies`]): its supply of each army
 //! type its matchup weighs, which says what the army is good against beyond what it cost; its army
-//! within twelve tiles of the other side's town halls; and its army among the other side's workers,
-//! within ten tiles of any of them, less what defends them there, the other side's army and four
-//! supply for each finished Bunker, Sunken Colony or Photon Cannon, which is the threat of losing
-//! the workers before any of them is lost. A unit loaded in a transport or bunker counts where that
-//! is; a hallucination counts for nothing. And early on, so does each side's opening, the
+//! within twelve tiles of the other side's town halls; and its army that can hit the ground among
+//! the other side's workers, less what can hold it off there, which is the threat of losing the
+//! workers before any of them is lost. What holds it off is the other side's army there, each unit
+//! against what it can hit, and four supply for each finished static defense against what it can
+//! hit (a Sunken Colony the ground, a Spore Colony or Missile Turret the air, a Photon Cannon both,
+//! a Bunker what its crew can hit), counted on the ground and in the air apart. The threat is
+//! counted within twenty tiles of any of the workers and again within forty, and the two added, so
+//! an army nearer the workers counts twice. A unit loaded in a transport or bunker counts where
+//! that is; a hallucination counts for nothing. And early on, so does each side's opening, the
 //! structures it started before the reading begins, as a tree fitted on the games values them
 //! ([`opening`]): weighed as the reading begins and again two minutes on (more then between a zerg
 //! and a terran, less or even a little the other way in the rest), and then less until it counts
@@ -122,17 +126,91 @@ pub const FIRST_BUILDING: u16 = 106;
 /// Command Center, Hatchery, Lair, Hive and Nexus.
 pub const TOWN_HALLS: [u16; 5] = [106, 131, 132, 133, 154];
 
-/// What holds off an army on the ground among workers: Bunker, Sunken Colony and Photon Cannon.
-const GROUND_DEFENSES: [u16; 3] = [125, 146, 162];
+/// The static defenses, by their ids in units.dat.
+const BUNKER: u16 = 125;
+const SUNKEN_COLONY: u16 = 146;
+const PHOTON_CANNON: u16 = 162;
+const SPORE_COLONY: u16 = 144;
+const MISSILE_TURRET: u16 = 124;
 
 /// How far from a town hall, in tiles, an army stands at that base.
 const NEAR_BASE_TILES: i32 = 12;
 
-/// How far from a worker, in tiles, an army stands among the workers, or defends them.
-const AMONG_WORKERS_TILES: i32 = 10;
+/// How far from a worker, in tiles, an army stands among the workers, or defends them: the threat
+/// is counted at each of these and the counts added, so army within the nearer counts twice.
+const THREAT_TILES: [i32; 2] = [20, 40];
 
-/// The army supply, in halves, a finished ground defense among the workers counts as.
-const GROUND_DEFENSE_HALVES: u32 = 8;
+/// The army supply, in halves, a finished static defense among the workers counts as against what
+/// it can hit.
+const STATIC_DEFENSE_HALVES: u32 = 8;
+
+/// Each army type the three races train, by its id in units.dat: whether it is in the air, whether
+/// a weapon of its own or of what it launches (a Reaver's Scarabs, a Carrier's Interceptors) hits
+/// the ground, and whether one hits the air. A spell is no weapon.
+const REACH: [(u16, bool, bool, bool); 39] = [
+    (0, false, true, true),
+    (1, false, true, true),
+    (2, false, true, false),
+    (3, false, true, true),
+    (5, false, true, false),
+    (8, true, true, true),
+    (9, true, false, false),
+    (11, true, false, false),
+    (12, true, true, true),
+    (14, false, false, false),
+    (30, false, true, false),
+    (32, false, true, false),
+    (34, false, false, false),
+    (37, false, true, false),
+    (38, false, true, true),
+    (39, false, true, false),
+    (43, true, true, true),
+    (44, true, true, false),
+    (45, true, false, false),
+    (46, false, false, false),
+    (47, true, false, true),
+    (50, false, true, false),
+    (58, true, false, true),
+    (60, true, false, true),
+    (61, false, true, false),
+    (62, true, false, true),
+    (63, false, false, false),
+    (65, false, true, false),
+    (66, false, true, true),
+    (67, false, false, false),
+    (68, false, true, true),
+    (69, true, false, false),
+    (70, true, true, true),
+    (71, true, true, true),
+    (72, true, true, true),
+    (74, false, true, false),
+    (83, false, true, false),
+    (84, true, false, false),
+    (103, false, true, false),
+];
+
+/// Whether a unit is in the air, and what it can hit ([`REACH`]).
+struct Reach {
+    air: bool,
+    hits_ground: bool,
+    hits_air: bool,
+}
+
+/// What an army type is and hits, out of [`REACH`], which holds every army type units.dat gives
+/// supply. Any other, which only a mod could give any, counts as on the ground hitting both.
+fn reach(unit_id: u16) -> Reach {
+    let (air, hits_ground, hits_air) = REACH
+        .iter()
+        .find(|&&(id, ..)| id == unit_id)
+        .map_or((false, true, true), |&(_, air, ground, hits_air)| {
+            (air, ground, hits_air)
+        });
+    Reach {
+        air,
+        hits_ground,
+        hits_air,
+    }
+}
 
 /// One unit as [`armies`] reads it.
 #[derive(Copy, Clone, Debug)]
@@ -147,6 +225,8 @@ pub struct Piece {
     pub tile: (i32, i32),
     /// The supply it takes, in halves.
     pub supply: u32,
+    /// Whether it is loaded in a Bunker, which stands on the same tile.
+    pub in_bunker: bool,
 }
 
 impl Piece {
@@ -163,8 +243,38 @@ impl Piece {
         self.completed && WORKERS.contains(&self.unit_id)
     }
 
-    fn is_ground_defense(&self) -> bool {
-        self.completed && GROUND_DEFENSES.contains(&self.unit_id)
+    /// The army supply, in halves, it holds off among workers: of attackers on the ground, and of
+    /// attackers in the air. An army unit holds off its own supply of what it can hit; a finished
+    /// static defense [`STATIC_DEFENSE_HALVES`] of what it can hit, a Bunker what its crew out of
+    /// `pieces` can.
+    fn holds_off(&self, pieces: &[Piece]) -> (u32, u32) {
+        let (ground, air, halves) = if self.is_army() {
+            let reach = reach(self.unit_id);
+            (reach.hits_ground, reach.hits_air, self.supply)
+        } else if self.completed {
+            let (ground, air) = match self.unit_id {
+                SUNKEN_COLONY => (true, false),
+                PHOTON_CANNON => (true, true),
+                SPORE_COLONY | MISSILE_TURRET => (false, true),
+                BUNKER => pieces
+                    .iter()
+                    .filter(|p| {
+                        p.in_bunker && p.player == self.player && p.tile == self.tile && p.is_army()
+                    })
+                    .map(|p| reach(p.unit_id))
+                    .fold((false, false), |(g, a), r| {
+                        (g || r.hits_ground, a || r.hits_air)
+                    }),
+                _ => (false, false),
+            };
+            (ground, air, STATIC_DEFENSE_HALVES)
+        } else {
+            return (0, 0);
+        };
+        (
+            if ground { halves } else { 0 },
+            if air { halves } else { 0 },
+        )
     }
 
     /// A town hall on the ground, finished or not.
@@ -187,9 +297,10 @@ pub struct Armies {
     pub types: [u16; WEIGHED_TYPES.len()],
     /// Their army supply within [`NEAR_BASE_TILES`] of another player's town hall.
     pub near_bases: u32,
-    /// Their army supply within [`AMONG_WORKERS_TILES`] of another player's finished workers, less
-    /// what those players defend their workers with there (their own army, and
-    /// [`GROUND_DEFENSE_HALVES`] for each of their finished ground defenses), and never below none.
+    /// Their army supply that can hit the ground within each of [`THREAT_TILES`] of another
+    /// player's finished workers, less what those players hold it off with there
+    /// ([`Piece::holds_off`]: on the ground and in the air apart, each never below none), added
+    /// over [`THREAT_TILES`].
     pub threat: u32,
 }
 
@@ -202,15 +313,37 @@ pub fn armies<const PLAYERS: usize>(pieces: &[Piece]) -> [Armies; PLAYERS] {
         let theirs = || pieces.iter().filter(move |piece| piece.player != player);
         let their_bases: Vec<_> = theirs().filter(|p| p.is_base()).map(|p| p.tile).collect();
         let their_workers: Vec<_> = theirs().filter(|p| p.is_worker()).map(|p| p.tile).collect();
-        let among_workers = |tile| {
-            their_workers
+        let mine = || {
+            pieces
                 .iter()
-                .any(|&worker| within(tile, worker, AMONG_WORKERS_TILES))
+                .filter(move |piece| piece.player == player && piece.is_army())
+        };
+        let threat_within = |tiles| {
+            let among_workers = |tile| {
+                their_workers
+                    .iter()
+                    .any(|&worker| within(tile, worker, tiles))
+            };
+            let (mut on_ground, mut in_air) = (0u32, 0u32);
+            for piece in mine().filter(|piece| among_workers(piece.tile)) {
+                let reach = reach(piece.unit_id);
+                match (reach.hits_ground, reach.air) {
+                    (true, false) => on_ground += piece.supply,
+                    (true, true) => in_air += piece.supply,
+                    (false, _) => {}
+                }
+            }
+            if on_ground + in_air == 0 {
+                return 0;
+            }
+            let (held_on_ground, held_in_air) = theirs()
+                .filter(|piece| among_workers(piece.tile))
+                .map(|piece| piece.holds_off(pieces))
+                .fold((0, 0), |(g, a), (pg, pa)| (g + pg, a + pa));
+            on_ground.saturating_sub(held_on_ground) + in_air.saturating_sub(held_in_air)
         };
         let mut armies = Armies::default();
-        let mut at_workers = 0;
-        let mine = pieces.iter().filter(|piece| piece.player == player);
-        for piece in mine.filter(|piece| piece.is_army()) {
+        for piece in mine() {
             if let Some(i) = WEIGHED_TYPES.iter().position(|&id| id == piece.unit_id) {
                 armies.types[i] = armies.types[i].saturating_add(piece.supply as u16);
             }
@@ -220,22 +353,8 @@ pub fn armies<const PLAYERS: usize>(pieces: &[Piece]) -> [Armies; PLAYERS] {
             {
                 armies.near_bases += piece.supply;
             }
-            if among_workers(piece.tile) {
-                at_workers += piece.supply;
-            }
         }
-        if at_workers == 0 {
-            return armies;
-        }
-        let defended: u32 = theirs()
-            .filter(|piece| among_workers(piece.tile))
-            .map(|piece| match (piece.is_army(), piece.is_ground_defense()) {
-                (true, _) => piece.supply,
-                (false, true) => GROUND_DEFENSE_HALVES,
-                (false, false) => 0,
-            })
-            .sum();
-        armies.threat = at_workers.saturating_sub(defended);
+        armies.threat = THREAT_TILES.iter().map(|&tiles| threat_within(tiles)).sum();
         armies
     })
 }
@@ -370,159 +489,159 @@ const fn curve(
 }
 
 const ZERG_TERRAN: MatchupCurve = MatchupCurve {
-    minerals_left: 0.00455,
+    minerals_left: 0.00462,
     ..curve(
         [
-            0.0000, 0.1147, 0.1523, 0.2009, 0.1796, 0.1932, 0.1519, 0.1449, 0.1352, 0.1270,
+            0.0000, 0.1188, 0.1527, 0.2001, 0.1816, 0.1922, 0.1528, 0.1449, 0.1357, 0.1284,
         ],
         [
-            0.023, 0.000, 0.000, 0.127, 0.337, 0.977, -0.253, -1.769, -0.946, -0.370,
+            0.013, 0.000, -0.172, 0.092, 0.298, 0.967, 0.000, -1.779, -0.997, -0.456,
         ],
         Counts::EachSide([
             SideWeights {
-                workers: [-0.02137, 0.009389, 0.008339, 0.01339],
-                army: [0.0257, 0.02891, 0.007194, 0.008857],
-                recent_mined: [0.00191, 0.0003789, 0.0005043, 0.0007959],
-                recent_lost: [-0.001385, -0.0004566, -0.0004088, -0.000518],
+                workers: [-0.01797, 0.01086, 0.009458, 0.01205],
+                army: [0.007955, 0.02582, 0.006166, 0.008969],
+                recent_mined: [0.001925, 0.0003788, 0.0004981, 0.0008243],
+                recent_lost: [-0.001229, -0.0004351, -0.0003835, -0.0005211],
                 types: &[
-                    (37, [-0.006877, -0.01122, 0.004781, 0.0002743]),
-                    (43, [-0.02431, -0.03045, -0.02379, 0.001183]),
-                    (38, [0.01321, -0.003553, -0.01061, -0.009331]),
-                    (103, [0.01817, 0.01597, -0.0004775, -0.005716]),
-                    (47, [-0.0001071, 0.005012, -0.0008487, -0.008021]),
-                    (46, [0.0, 0.006496, 0.03924, 0.0006314]),
-                    (39, [0.0, 0.02053, 0.007875, -0.0008739]),
+                    (37, [-0.01279, -0.01251, 0.004014, 0.0004779]),
+                    (43, [-0.01551, -0.02639, -0.02399, 0.001589]),
+                    (38, [0.01382, -0.004725, -0.01176, -0.01018]),
+                    (103, [0.01448, 0.01243, -0.001713, -0.00669]),
+                    (47, [9.052e-05, 0.005754, -0.0006295, -0.00756]),
+                    (46, [0.0, 0.007153, 0.04011, 0.0009519]),
+                    (39, [0.0, 0.01998, 0.006142, -0.002011]),
                 ],
-                near_bases: [0.06405, 9.642e-05, 0.01616, 0.02515],
-                threat: [0.1912, 0.0224, 0.003777, 0.01435],
-                opening: [0.2845, 0.3782],
-                scouting: [0.2552, 0.03299, 0.24],
+                near_bases: [0.06893, 0.006797, 0.009932, 0.02017],
+                threat: [0.1523, 0.1099, 0.03947, 0.05899],
+                opening: [0.3467, 0.349],
+                scouting: [0.2421, 0.05139, 0.2201],
             },
             SideWeights {
-                workers: [0.03774, -0.02455, -0.02552, -0.005724],
-                army: [0.02156, 0.01595, 0.01293, 0.02378],
-                recent_mined: [0.0009834, 0.001161, 0.0003964, 0.0004305],
-                recent_lost: [-0.002238, -0.000562, -0.0006153, -0.0004489],
+                workers: [0.04024, -0.02488, -0.02514, -0.007197],
+                army: [0.009425, 0.01604, 0.01217, 0.0235],
+                recent_mined: [0.001, 0.001168, 0.0003867, 0.0004321],
+                recent_lost: [-0.00206, -0.0004516, -0.0005665, -0.000443],
                 types: &[
-                    (0, [0.002642, 0.01412, -0.00876, -0.007482]),
-                    (34, [0.01154, 0.0227, 0.0001818, -0.007496]),
-                    (9, [-9.507e-05, 0.007819, 0.03799, 0.002073]),
-                    (5, [-0.0005127, -0.0004225, 0.01191, 0.01002]),
-                    (2, [-0.008945, 0.002449, 0.004129, -0.007737]),
-                    (32, [-0.001743, -0.006882, -0.02481, -0.01875]),
-                    (30, [0.0007524, 0.006346, 0.003905, 0.003147]),
-                    (3, [0.007002, 0.0009346, -0.004013, 0.02058]),
-                    (11, [0.0005217, 0.008094, 0.008781, -0.01427]),
-                    (58, [-0.001312, -0.01586, -0.02119, 0.006083]),
-                    (8, [-0.009851, -0.03924, -0.01028, 0.0037]),
+                    (0, [0.002062, 0.01256, -0.009873, -0.007626]),
+                    (34, [0.01328, 0.02433, 0.001764, -0.007368]),
+                    (9, [-0.0001277, 0.008575, 0.04106, 0.001417]),
+                    (5, [-0.0006237, -0.001066, 0.01114, 0.01032]),
+                    (2, [-0.008543, 0.002102, 0.0036, -0.007971]),
+                    (32, [-0.001443, -0.006805, -0.02517, -0.01887]),
+                    (30, [0.0007392, 0.005358, 0.001564, 0.003303]),
+                    (3, [0.006779, 0.0008273, -0.005202, 0.02057]),
+                    (11, [0.0006179, 0.008386, 0.00996, -0.01419]),
+                    (58, [-0.001553, -0.0148, -0.01989, 0.007126]),
+                    (8, [-0.01119, -0.03939, -0.01081, 0.00405]),
                 ],
-                near_bases: [0.09526, 0.001382, 0.03393, -0.003857],
-                threat: [0.08583, 0.0606, -0.03935, 0.08444],
-                opening: [0.4221, 0.6819],
-                scouting: [0.2046, 0.5926, 0.8087],
+                near_bases: [0.09597, 0.003643, 0.02875, 0.002449],
+                threat: [0.03221, 0.03404, 0.02686, -0.01253],
+                opening: [0.4115, 0.6863],
+                scouting: [0.1912, 0.5937, 0.8412],
             },
         ]),
     )
 };
 
 const ZERG_PROTOSS: MatchupCurve = MatchupCurve {
-    minerals_left: 0.00545,
+    minerals_left: 0.00556,
     ..curve(
         [
-            0.0095, 0.1161, 0.1969, 0.1956, 0.1830, 0.1899, 0.1566, 0.1401, 0.1309, 0.0916,
+            0.0130, 0.1098, 0.1977, 0.1965, 0.1832, 0.1892, 0.1570, 0.1396, 0.1298, 0.0891,
         ],
         [
-            0.506, 0.673, 0.980, 1.368, 1.501, 2.001, 0.971, -0.279, 0.346, -0.101,
+            0.510, 0.680, 1.001, 1.387, 1.513, 2.044, 1.022, -0.278, 0.353, -0.086,
         ],
         Counts::EachSide([
             SideWeights {
-                workers: [0.02893, 0.0162, -0.01149, -0.01848],
-                army: [0.08262, 0.003453, 0.004578, 0.006399],
-                recent_mined: [0.001851, 0.0008209, 0.000631, 0.0004578],
-                recent_lost: [-0.001699, -0.0005074, -0.0002344, -0.000361],
+                workers: [0.02903, 0.01658, -0.01109, -0.01855],
+                army: [0.07313, 0.002674, 0.003607, 0.005758],
+                recent_mined: [0.001821, 0.0008233, 0.000632, 0.0004684],
+                recent_lost: [-0.001603, -0.0004705, -0.000217, -0.0003403],
                 types: &[
-                    (37, [0.005687, 0.01489, 0.01833, 0.006946]),
-                    (38, [-0.00889, -0.0006124, -0.008501, -0.01237]),
-                    (47, [-0.00103, -0.01338, -0.00423, 0.008104]),
-                    (103, [0.001739, 0.01179, -0.007814, -0.009126]),
-                    (43, [0.002438, -0.0129, -0.02384, -0.02142]),
+                    (37, [0.003422, 0.01401, 0.0182, 0.006371]),
+                    (38, [-0.007177, -0.00138, -0.008291, -0.01274]),
+                    (47, [-0.0009705, -0.01195, -0.003755, 0.008152]),
+                    (103, [0.001781, 0.01173, -0.008088, -0.009214]),
+                    (43, [0.002888, -0.01263, -0.02384, -0.02102]),
                 ],
-                near_bases: [0.1312, 0.03278, 0.02893, 0.04112],
-                threat: [0.06842, 0.3534, -0.01717, 0.6551],
-                opening: [0.4706, -0.06906],
-                scouting: [0.2094, 0.2867, 0.1806],
+                near_bases: [0.1257, 0.02849, 0.02942, 0.04604],
+                threat: [0.06544, 0.1315, 0.02805, 0.05245],
+                opening: [0.4666, -0.04253],
+                scouting: [0.2099, 0.2941, 0.1885],
             },
             SideWeights {
-                workers: [0.0571, -0.0246, -0.0339, -0.03551],
-                army: [-0.02797, 0.03093, 0.01458, 0.00258],
-                recent_mined: [0.001752, 0.001437, 0.0006654, 0.0007523],
-                recent_lost: [-0.001987, -0.0004215, -0.0003826, -0.0005718],
+                workers: [0.05737, -0.02333, -0.03366, -0.03579],
+                army: [-0.0342, 0.03118, 0.01425, 0.001676],
+                recent_mined: [0.00173, 0.001424, 0.0006725, 0.0007805],
+                recent_lost: [-0.001907, -0.0003387, -0.0003624, -0.0005575],
                 types: &[
-                    (65, [0.01248, -0.008157, -0.01549, -0.0006133]),
-                    (60, [-0.004723, -0.01797, -0.02752, -0.0008991]),
-                    (67, [0.0002658, 0.01963, 0.03871, 0.003844]),
-                    (66, [-0.007736, 0.005207, 0.008216, 0.006216]),
-                    (84, [5.003e-06, 0.00112, -0.004165, -0.01337]),
-                    (61, [0.001899, 0.002447, 0.01102, 0.002519]),
-                    (68, [0.0003103, 0.01588, 0.01015, -0.009897]),
+                    (65, [0.01117, -0.009784, -0.01629, -0.000932]),
+                    (60, [-0.003271, -0.01538, -0.0262, -9.602e-05]),
+                    (67, [0.0003135, 0.02089, 0.03936, 0.005444]),
+                    (66, [-0.007955, 0.003691, 0.00743, 0.005931]),
+                    (84, [4.823e-06, 0.001113, -0.004309, -0.01283]),
+                    (61, [0.001875, 0.002518, 0.01122, 0.002835]),
+                    (68, [0.0003024, 0.0152, 0.009252, -0.009519]),
                 ],
-                near_bases: [0.03497, 0.00475, 0.01185, 0.01427],
-                threat: [0.02371, 0.02932, 0.007022, 0.02442],
-                opening: [0.592, -0.01979],
-                scouting: [0.1057, 0.8235, 0.5761],
+                near_bases: [0.0206, 0.003602, 0.007656, 0.01051],
+                threat: [0.02891, 0.04054, 0.01903, 0.05169],
+                opening: [0.6108, 0.009938],
+                scouting: [0.106, 0.8261, 0.5919],
             },
         ]),
     )
 };
 
 const PROTOSS_TERRAN: MatchupCurve = MatchupCurve {
-    minerals_left: 0.00402,
+    minerals_left: 0.00409,
     ..curve(
         [
-            0.0994, 0.1323, 0.2000, 0.1917, 0.1880, 0.1768, 0.1406, 0.1178, 0.1019, 0.1135,
+            0.0997, 0.1307, 0.2024, 0.1943, 0.1890, 0.1768, 0.1408, 0.1169, 0.1008, 0.1136,
         ],
         [
-            0.000, 0.000, -0.177, -0.259, -0.336, -0.793, -0.717, -1.117, -0.645, -1.020,
+            -0.160, 0.000, -0.230, -0.308, -0.364, -0.783, -0.737, -1.114, -0.603, -0.938,
         ],
         Counts::EachSide([
             SideWeights {
-                workers: [-0.01018, 0.02124, -0.02529, -0.009373],
-                army: [-0.0008953, 0.02314, 0.01787, 0.02082],
-                recent_mined: [0.0009928, -1.277e-05, 0.0005932, 0.0006728],
-                recent_lost: [-0.00139, -0.0003506, -0.000647, -0.0003797],
+                workers: [-0.01003, 0.02157, -0.02495, -0.01007],
+                army: [-0.01417, 0.0192, 0.01746, 0.02042],
+                recent_mined: [0.0009979, 1.325e-05, 0.0006015, 0.0006719],
+                recent_lost: [-0.00136, -0.0002397, -0.0006303, -0.0003913],
                 types: &[
-                    (66, [-0.000537, -0.01802, -0.02161, -0.00623]),
-                    (84, [0.002602, 0.00235, 0.004379, 0.001179]),
-                    (65, [-0.02324, -0.01048, -0.02086, -0.01391]),
-                    (69, [0.004612, -0.01416, -0.06077, -0.04653]),
-                    (83, [0.002591, -0.02724, -0.04497, -0.0214]),
-                    (67, [-0.0004962, -0.006302, -0.02842, -0.01644]),
-                    (71, [0.0, 0.02546, 0.0544, 0.001916]),
-                    (61, [0.01288, 0.02713, -0.001177, -0.00224]),
+                    (66, [0.0001351, -0.0192, -0.0223, -0.007002]),
+                    (84, [0.002886, 0.00489, 0.0056, 0.001255]),
+                    (65, [-0.02488, -0.01198, -0.02194, -0.01441]),
+                    (69, [0.005083, -0.01239, -0.05997, -0.04618]),
+                    (83, [0.002648, -0.02743, -0.04561, -0.02165]),
+                    (67, [-0.0004916, -0.006258, -0.02792, -0.01623]),
+                    (71, [0.0, 0.02517, 0.05507, 0.00176]),
+                    (61, [0.01304, 0.02688, -0.00127, -0.002699]),
                 ],
-                near_bases: [0.07465, 0.01136, 0.02493, 0.01552],
-                threat: [0.09211, 0.08944, -0.0007733, 0.02311],
-                opening: [0.5836, 0.2489],
-                scouting: [0.05455, 0.3429, 0.1554],
+                near_bases: [0.07463, 0.01778, 0.02124, 0.01962],
+                threat: [0.04531, 0.0364, 0.0166, 0.01254],
+                opening: [0.5835, 0.2374],
+                scouting: [0.05221, 0.3265, 0.1559],
             },
             SideWeights {
-                workers: [0.03071, 0.009887, -0.02208, -0.01058],
-                army: [0.0425, 0.0209, 0.0003583, 0.002254],
-                recent_mined: [0.0005342, 0.0002368, 0.0005081, 0.000953],
-                recent_lost: [-0.0008006, -5.78e-05, -0.0005551, -0.0003808],
+                workers: [0.02893, 0.01181, -0.02157, -0.01023],
+                army: [0.03098, 0.01559, -0.0006996, 0.001879],
+                recent_mined: [0.0005286, 0.0002298, 0.0005186, 0.0009466],
+                recent_lost: [-0.0007628, 3.093e-05, -0.0005309, -0.0003859],
                 types: &[
-                    (2, [0.001078, -0.003324, 0.00766, 0.00755]),
-                    (0, [-0.007255, -0.02036, -0.02461, -0.01687]),
-                    (5, [0.01048, 0.00848, 0.008279, 0.02867]),
-                    (30, [-0.003163, 0.01391, 0.01105, 0.01551]),
-                    (3, [-0.002338, 0.006801, 0.007013, -0.009999]),
-                    (9, [-2.868e-05, -0.0006557, 0.0007001, 0.004085]),
-                    (11, [-0.000693, -0.01241, -0.008752, -0.001624]),
+                    (2, [0.002257, -0.003877, 0.007308, 0.007188]),
+                    (0, [-0.008404, -0.02155, -0.02475, -0.01706]),
+                    (5, [0.01065, 0.007957, 0.007654, 0.02873]),
+                    (30, [-0.003889, 0.01278, 0.01079, 0.01547]),
+                    (3, [-0.002366, 0.007742, 0.006478, -0.01033]),
+                    (9, [-2.911e-05, -0.0006465, 0.000971, 0.00446]),
+                    (11, [-0.0004073, -0.01114, -0.007772, -0.001339]),
                 ],
-                near_bases: [0.113, 0.006147, 0.02799, 0.01157],
-                threat: [0.1094, 0.03277, 0.03158, -0.1375],
-                opening: [0.5422, 0.2014],
-                scouting: [0.2879, 0.6114, 0.6863],
+                near_bases: [0.1055, -0.009015, 0.02623, 0.008678],
+                threat: [0.03717, 0.05351, 0.02011, 0.01359],
+                opening: [0.5649, 0.2119],
+                scouting: [0.2873, 0.6221, 0.6969],
             },
         ]),
     )
@@ -531,76 +650,76 @@ const PROTOSS_TERRAN: MatchupCurve = MatchupCurve {
 const TERRAN_TERRAN: MatchupCurve = MatchupCurve {
     // A terran mirror's fourth minute sorts winners from losers worse than any other matchup's.
     reads_from: 5.0,
-    minerals_left: 0.00637,
+    minerals_left: 0.00639,
     ..curve(
         [
-            0.0000, 0.0992, 0.0960, 0.1671, 0.1863, 0.1932, 0.1417, 0.1464, 0.1089, 0.0851,
+            0.0000, 0.1016, 0.0961, 0.1655, 0.1862, 0.1931, 0.1421, 0.1470, 0.1092, 0.0854,
         ],
         EVEN,
         Counts::Gaps {
-            army: [0.01013, 0.1672, -0.02476, 0.1628],
-            recent_mined: [0.08514, -0.004708, -0.001676, 0.02702],
-            recent_lost: [-0.02562, -0.002944, -0.02177, -0.02577],
+            army: [-0.0141, 0.1376, -0.04186, 0.1517],
+            recent_mined: [0.08641, -0.004111, -0.002174, 0.02691],
+            recent_lost: [-0.02491, -0.002685, -0.02153, -0.02563],
             types: &[
-                (0, [-0.02159, -0.04475, -0.03663, -0.00118]),
-                (2, [-0.00229, 0.001253, -0.0008645, -0.01493]),
-                (3, [-0.00748, 0.002614, 0.009701, -0.01542]),
-                (5, [0.01583, 0.02132, 0.009995, 0.01409]),
-                (8, [0.02465, -0.037, 0.01379, -0.01358]),
-                (11, [-8.911e-05, -0.01029, -0.04644, -0.01504]),
-                (30, [0.005663, 0.01728, 0.004311, 0.01285]),
+                (0, [-0.02436, -0.04568, -0.03664, -0.00145]),
+                (2, [-0.001379, 0.001898, -0.0008831, -0.01508]),
+                (3, [-0.007806, 0.002782, 0.009422, -0.01541]),
+                (5, [0.01633, 0.02177, 0.009632, 0.01392]),
+                (8, [0.02376, -0.03688, 0.01381, -0.01322]),
+                (11, [0.0001769, -0.009363, -0.04537, -0.01445]),
+                (30, [0.004475, 0.01682, 0.004297, 0.01285]),
             ],
-            near_bases: [0.0782, -0.008058, 0.02818, 0.01617],
-            threat: [0.08445, 0.03247, 0.005378, -0.003146],
+            near_bases: [0.06833, -0.005381, 0.02721, 0.01599],
+            threat: [0.04692, 0.01415, 0.0114, 0.005109],
             opening: [0.0, 0.0],
-            scouting: [0.3023, 0.3347, -0.04992],
+            scouting: [0.3018, 0.3307, -0.05161],
         },
     )
 };
 
 const PROTOSS_PROTOSS: MatchupCurve = curve(
     [
-        0.0372, 0.0494, 0.1256, 0.1543, 0.1885, 0.1941, 0.1648, 0.1478, 0.1080, 0.1776,
+        0.0372, 0.0451, 0.1273, 0.1545, 0.1855, 0.1939, 0.1642, 0.1468, 0.1077, 0.1779,
     ],
     EVEN,
     Counts::Gaps {
-        army: [0.07414, 0.3137, 0.404, 0.2928],
-        recent_mined: [0.02829, 0.01824, 0.02323, 0.05502],
-        recent_lost: [-0.018, -0.01927, -0.01686, -0.06071],
+        army: [0.03059, 0.3102, 0.3885, 0.2954],
+        recent_mined: [0.02884, 0.01911, 0.02477, 0.05454],
+        recent_lost: [-0.01854, -0.01828, -0.01682, -0.06054],
         types: &[
-            (61, [0.02206, 0.04054, 0.004202, 0.008194]),
-            (65, [-0.005673, -0.0271, -0.01374, -0.01678]),
-            (66, [0.001694, -0.03056, -0.0153, -0.009176]),
-            (67, [-0.000785, 0.01673, 0.04141, -0.002062]),
-            (69, [0.004155, -0.0001837, -0.03036, -0.01824]),
-            (83, [0.01651, 0.01764, -0.02453, -0.02559]),
-            (84, [0.001817, 0.00167, -0.00277, 0.01433]),
+            (61, [0.02214, 0.03998, 0.004248, 0.008126]),
+            (65, [-0.01381, -0.02846, -0.01332, -0.01689]),
+            (66, [0.0003643, -0.03279, -0.01501, -0.009193]),
+            (67, [-0.0009528, 0.01565, 0.04205, -0.002008]),
+            (69, [0.005095, 0.001646, -0.02962, -0.01818]),
+            (83, [0.01695, 0.01647, -0.02436, -0.02555]),
+            (84, [0.002737, 0.004164, -0.001876, 0.01436]),
         ],
-        near_bases: [0.0003654, 0.01783, 0.00805, 0.01315],
-        threat: [0.07134, 0.03542, 0.01253, -0.007492],
-        opening: [0.4954, 0.0962],
-        scouting: [0.2808, 0.4336, 0.3664],
+        near_bases: [-0.00425, 0.01353, 0.007139, 0.01273],
+        threat: [0.04955, 0.02279, 0.01454, 0.0002392],
+        opening: [0.4819, 0.09323],
+        scouting: [0.2715, 0.4383, 0.3756],
     },
 );
 
 const ZERG_ZERG: MatchupCurve = curve(
     [
-        -0.0789, 0.1041, 0.1767, 0.1969, 0.2531, 0.2134, 0.1750, 0.1586, 0.0823, 0.1542,
+        -0.0773, 0.1016, 0.1813, 0.1997, 0.2513, 0.2086, 0.1718, 0.1573, 0.0820, 0.1515,
     ],
     EVEN,
     Counts::Gaps {
-        army: [0.05515, 0.2735, 0.5306, 0.3766],
-        recent_mined: [0.08584, 0.1174, 0.09097, 0.1401],
-        recent_lost: [-0.07644, -0.05806, -0.04665, -0.05343],
+        army: [-0.001433, 0.2609, 0.5201, 0.3759],
+        recent_mined: [0.08484, 0.1193, 0.09178, 0.1387],
+        recent_lost: [-0.0743, -0.05638, -0.04618, -0.05442],
         types: &[
-            (37, [0.02482, -0.01578, -0.0344, -0.02051]),
-            (43, [0.0001827, 0.006452, -0.03356, -0.02494]),
-            (47, [0.01027, 0.04693, 0.009957, 0.003917]),
+            (37, [0.0213, -0.01506, -0.03351, -0.02067]),
+            (43, [0.005722, 0.006279, -0.03302, -0.0246]),
+            (47, [0.0112, 0.04876, 0.01126, 0.003882]),
         ],
-        near_bases: [0.03459, 0.00321, 0.006617, 0.008402],
-        threat: [0.2328, -0.0263, -0.009339, 0.03216],
-        opening: [0.8799, 0.5349],
-        scouting: [0.2474, 0.1342, -0.164],
+        near_bases: [0.01099, -0.01002, -0.001394, 0.01403],
+        threat: [0.1645, 0.06481, 0.034, 0.002689],
+        opening: [0.8932, 0.5562],
+        scouting: [0.2403, 0.1551, -0.1548],
     },
 );
 
@@ -1124,9 +1243,14 @@ mod tests {
     }
 
     const ZERGLING: u16 = 37;
+    const MUTALISK: u16 = 43;
     const MARINE: u16 = 0;
+    const FIREBAT: u16 = 32;
+    const MEDIC: u16 = 34;
+    const DROPSHIP: u16 = 11;
+    const WRAITH: u16 = 8;
     const SCV: u16 = 7;
-    const BUNKER: u16 = 125;
+    const DRONE: u16 = 41;
     const COMMAND_CENTER: u16 = 106;
     const EGG: u16 = 36;
 
@@ -1139,7 +1263,21 @@ mod tests {
             airborne: false,
             tile,
             supply,
+            in_bunker: false,
         }
+    }
+
+    /// A unit of `player`'s loaded in the Bunker at `tile`.
+    fn crew(player: u8, unit_id: u16, tile: (i32, i32)) -> Piece {
+        Piece {
+            in_bunker: true,
+            ..piece(player, unit_id, tile, 2)
+        }
+    }
+
+    /// The first player's threat among `pieces`, in halves.
+    fn threat(pieces: &[Piece]) -> u32 {
+        armies::<2>(pieces)[0].threat
     }
 
     #[test]
@@ -1168,27 +1306,115 @@ mod tests {
     }
 
     #[test]
-    fn an_army_among_another_players_workers_is_a_threat_less_what_defends_them() {
+    fn an_army_within_twenty_tiles_of_another_players_workers_counts_twice_and_within_forty_once() {
         let mut pieces = vec![
             piece(1, SCV, (20, 20), 2),
-            // Sixteen halves of zerglings within ten tiles of the SCV, two more past it.
+            // Sixteen halves of zerglings ten tiles from the SCV.
             piece(0, ZERGLING, (28, 26), 16),
-            piece(0, ZERGLING, (31, 20), 2),
         ];
-        assert_eq!(armies::<2>(&pieces)[0].threat, 16);
-        // A marine there takes its two halves off, a bunker there eight.
-        pieces.push(piece(1, MARINE, (25, 20), 2));
-        pieces.push(piece(1, BUNKER, (20, 29), 0));
-        assert_eq!(armies::<2>(&pieces)[0].threat, 6);
-        // An unfinished bunker defends nothing; more defense than army leaves no threat.
-        pieces.push(Piece {
-            completed: false,
-            ..piece(1, BUNKER, (21, 21), 0)
-        });
-        pieces.push(piece(1, MARINE, (19, 20), 8));
-        assert_eq!(armies::<2>(&pieces)[0].threat, 0);
-        // The workers' side threatens nothing of its own: the zerg has no workers.
+        assert_eq!(threat(&pieces), 32);
+        // Twenty tiles off is within twenty; twenty-five within forty only; forty-one within
+        // neither.
+        pieces.push(piece(0, ZERGLING, (40, 20), 2));
+        pieces.push(piece(0, ZERGLING, (45, 20), 2));
+        pieces.push(piece(0, ZERGLING, (61, 20), 2));
+        assert_eq!(threat(&pieces), 2 * 18 + 2);
+        // An unfinished worker draws no threat; the workers' side threatens nothing of its own,
+        // as the zerg has no workers.
+        let unfinished = [
+            Piece {
+                completed: false,
+                ..pieces[0]
+            },
+            pieces[1],
+        ];
+        assert_eq!(threat(&unfinished), 0);
         assert_eq!(armies::<2>(&pieces)[1].threat, 0);
+    }
+
+    #[test]
+    fn only_an_army_that_can_hit_the_ground_threatens_workers() {
+        let pieces = [
+            piece(1, DRONE, (20, 20), 2),
+            piece(0, MEDIC, (22, 20), 2),
+            piece(0, DROPSHIP, (22, 20), 4),
+            // A marine loaded in the dropship stands where the dropship is, on the ground.
+            piece(0, MARINE, (22, 20), 2),
+        ];
+        assert_eq!(threat(&pieces), 2 * 2);
+    }
+
+    #[test]
+    fn a_defense_holds_off_only_what_it_can_hit_on_the_ground_and_in_the_air_apart() {
+        let mut pieces = vec![
+            piece(1, SCV, (20, 20), 2),
+            piece(0, ZERGLING, (22, 20), 8),
+            piece(0, MUTALISK, (22, 20), 8),
+        ];
+        assert_eq!(threat(&pieces), 2 * 16);
+        // A turret holds off eight halves of the mutalisks, none of the zerglings.
+        pieces.push(piece(1, MISSILE_TURRET, (21, 21), 0));
+        assert_eq!(threat(&pieces), 2 * 8);
+        // Firebats hold off zerglings only: what they hold off beyond the zerglings is no help
+        // against the mutalisks.
+        pieces.push(piece(1, FIREBAT, (20, 21), 20));
+        assert_eq!(threat(&pieces), 0);
+        pieces.push(piece(0, MUTALISK, (22, 20), 4));
+        assert_eq!(threat(&pieces), 2 * 4);
+        // A wraith holds off both.
+        pieces.push(piece(1, WRAITH, (20, 22), 4));
+        assert_eq!(threat(&pieces), 0);
+    }
+
+    #[test]
+    fn a_sunken_holds_off_the_ground_a_spore_the_air_and_a_cannon_both() {
+        let pieces = [
+            piece(1, DRONE, (20, 20), 2),
+            piece(0, ZERGLING, (22, 20), 10),
+            piece(0, MUTALISK, (22, 20), 10),
+        ];
+        let with = |unit_id| {
+            let mut more = pieces.to_vec();
+            more.push(piece(1, unit_id, (19, 19), 0));
+            threat(&more)
+        };
+        assert_eq!(with(SUNKEN_COLONY), 2 * (2 + 10));
+        assert_eq!(with(SPORE_COLONY), 2 * (10 + 2));
+        assert_eq!(with(PHOTON_CANNON), 2 * (2 + 2));
+        // An unfinished one holds off nothing.
+        let mut unfinished = pieces.to_vec();
+        unfinished.push(Piece {
+            completed: false,
+            ..piece(1, PHOTON_CANNON, (19, 19), 0)
+        });
+        assert_eq!(threat(&unfinished), 2 * 20);
+    }
+
+    #[test]
+    fn a_bunker_holds_off_what_its_crew_can_hit_and_its_crew_their_own() {
+        let pieces = [
+            piece(1, SCV, (20, 20), 2),
+            piece(0, ZERGLING, (22, 20), 12),
+            piece(0, MUTALISK, (22, 20), 12),
+            piece(1, BUNKER, (18, 18), 0),
+        ];
+        let with = |crews: &[Piece]| {
+            let mut more = pieces.to_vec();
+            more.extend_from_slice(crews);
+            threat(&more)
+        };
+        // Empty, it holds off nothing.
+        assert_eq!(with(&[]), 2 * 24);
+        // Firebats: the ground, eight halves and their own two.
+        assert_eq!(with(&[crew(1, FIREBAT, (18, 18))]), 2 * (2 + 12));
+        // A marine: both, and its own two of each.
+        assert_eq!(with(&[crew(1, MARINE, (18, 18))]), 2 * (2 + 2));
+        // A marine in another bunker, or a medic only standing on this one's tile, is no crew of
+        // this one: the marine holds off only its own two of each.
+        assert_eq!(
+            with(&[crew(1, MARINE, (30, 18)), piece(1, MEDIC, (18, 18), 2)]),
+            2 * (10 + 10)
+        );
     }
 
     #[test]
