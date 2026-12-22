@@ -37,9 +37,9 @@ export function UserNotificationSettings() {
           {t(
             'settings.user.notifications.alerts.description',
             'How the app gets your attention when something happens while you are looking ' +
-              'elsewhere. Message sounds cover chat, whispers, lobby and draft chat; sounds for ' +
+              'elsewhere. Message sounds cover chat, whispers, lobby, and draft chat; sounds for ' +
               'events like a found match always play. The taskbar flashes for messages that ' +
-              'mention you, whispers, found matches and players joining your lobby. Saved to ' +
+              'mention you, whispers, found matches, and players joining your lobby. Saved to ' +
               'your account and applies on every device you log in from.',
           )}
         </SettingsSectionDescription>

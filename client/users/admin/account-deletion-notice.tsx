@@ -135,7 +135,7 @@ export function AccountDeletionNotice({
         <div>
           {t(
             'users.admin.accountDeletion.deleted.body',
-            'This account was deleted on {{finalizedAt}}. Its display name, email and password ' +
+            'This account was deleted on {{finalizedAt}}. Its display name, email, and password ' +
               'were replaced, and nobody can log in to it.',
             { finalizedAt: format(deletion.finalizedAt) },
           )}

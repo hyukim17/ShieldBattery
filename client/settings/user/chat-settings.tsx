@@ -70,7 +70,7 @@ export function UserChatSettings() {
         <SettingsSectionDescription>
           {t(
             'settings.user.chat.displayMode.description',
-            'How messages are laid out in channels, whispers and lobby chat. Saved to your ' +
+            'How messages are laid out in channels, whispers, and lobby chat. Saved to your ' +
               'account and applies on every device you log in from.',
           )}
         </SettingsSectionDescription>
@@ -108,7 +108,7 @@ export function UserChatSettings() {
           {t(
             'settings.user.chat.blockedMessages.description',
             'Messages from users you have blocked are shown as a "Blocked message" line you can ' +
-              'expand. Hiding them removes those lines from channels, whispers and lobby chat ' +
+              'expand. Hiding them removes those lines from channels, whispers, and lobby chat ' +
               'entirely.',
           )}
         </SettingsSectionDescription>

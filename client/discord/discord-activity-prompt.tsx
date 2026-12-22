@@ -162,7 +162,7 @@ export function DiscordActivityPromptDialog({ close }: CommonDialogProps) {
       <Footnote>
         {t(
           'discord.activityPrompt.footnote',
-          'Nothing shows while you’re not in a lobby, a game or a replay. You can change this ' +
+          'Nothing shows while you’re not in a lobby, a game, or a replay. You can change this ' +
             'later in Settings › Connections.',
         )}
       </Footnote>

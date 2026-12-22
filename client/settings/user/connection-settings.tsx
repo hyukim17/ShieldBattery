@@ -382,7 +382,7 @@ function DiscordActivitySection() {
       <ServiceNote>
         {t(
           'settings.user.connections.discord.note',
-          'Shows your current lobby, game or replay. Needs the Discord app running on the same ' +
+          'Shows your current lobby, game, or replay. Needs the Discord app running on the same ' +
             'computer as ShieldBattery.',
         )}
       </ServiceNote>

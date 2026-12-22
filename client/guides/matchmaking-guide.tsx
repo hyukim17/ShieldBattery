@@ -64,7 +64,7 @@ export function MatchmakingGuidePage() {
         'measured ping to it.\n\nThe wait time used is that of **whoever in the match has ' +
         'waited longest**. So a player who has been searching for several minutes makes every ' +
         'match they could be in easier to start, including one with you, even if you only just ' +
-        'joined.\n\nHere’s what a single 2v2 search might look like. Skill, Balance and Ping ' +
+        'joined.\n\nHere’s what a single 2v2 search might look like. Skill, Balance, and Ping ' +
         'are the costs of each flaw, in seconds. A match’s score is the longest wait, plus a ' +
         '30-second head start, minus those costs. A match can start once its score reaches 0. ' +
         'Matches are started from the top down, and each player can only be in one.',
@@ -74,7 +74,7 @@ export function MatchmakingGuidePage() {
       'matchmaking.explainer.qualityExample',
       'Arbiter has been waiting the longest, so every match with Arbiter in it gets a boost. ' +
         'Several of those matches are ready to go, including one with you. But Arbiter, Reaver, ' +
-        'Valkyrie and Goliath are all close to each other in rating, so the match with just ' +
+        'Valkyrie, and Goliath are all close to each other in rating, so the match with just ' +
         'those four has the lowest skill cost and starts first. That leaves only you and ' +
         'Defiler, which isn’t enough for a 2v2, so every other match is skipped. You both stay ' +
         'in the queue for the next search, and your wait keeps counting.\n\nTo give a rough ' +
@@ -138,7 +138,7 @@ export function MatchmakingGuidePage() {
     t(
       'matchmaking.explainer.wrapUp',
       '## Wrapping Up\n\n* The matchmaker looks for the **best match** as opposed to the next ' +
-        'person in line.\n* Each match is scored on skill spread, balance and latency, weighed ' +
+        'person in line.\n* Each match is scored on skill spread, balance, and latency, weighed ' +
         'against how long the players have waited.\n* Waiting longer makes it less picky, and ' +
         'that includes other players’ wait times.\n* If a match falls through because of ' +
         'someone else, you keep your place.\n\nSee you in the queue!',

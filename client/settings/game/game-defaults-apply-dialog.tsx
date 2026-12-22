@@ -126,12 +126,12 @@ export function GameDefaultsApplyDialog({
     preset === GameDefaultsPreset.Legacy
       ? t(
           'settings.game.defaults.apply.resetToLegacyDescription',
-          'Starting fog, cursor sizing, team colors and drag pan switch to the Battle.net ' +
+          'Starting fog, cursor sizing, team colors, and drag pan switch to the Battle.net ' +
             'behavior.',
         )
       : t(
           'settings.game.defaults.apply.resetToRecommendedDescription',
-          'Starting fog, cursor sizing, team colors and drag pan switch to the ShieldBattery ' +
+          'Starting fog, cursor sizing, team colors, and drag pan switch to the ShieldBattery ' +
             'defaults.',
         )
 
