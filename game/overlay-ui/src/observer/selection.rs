@@ -17,7 +17,9 @@
 //!
 //! - Nothing selected is nothing drawn. A box that only says it is empty is a box in the way.
 //! - Several units are the console's grid: two rows of six, in the game's order, with a bar under
-//!   each for every pool it has.
+//!   each for every pool it has. A unit that is morphing is drawn as what it is turning into, with
+//!   the egg or cocoon it is for now in its tile's corner: a group of eggs is selected to see what
+//!   they will hatch into, which the eggs themselves do not say.
 //! - One unit is drawn large beside its name and kills, owner, a bar per pool, the upgrades it
 //!   fights with, and what its owner has researched for it.
 //! - One building is drawn smaller with its readouts under it, and its upgrades where it has any.
@@ -64,10 +66,11 @@ pub struct SelectedUnitView {
     pub shields: Option<(u32, u32)>,
     /// Energy, current and full, for a unit that has any.
     pub energy: Option<(u32, u32)>,
-    /// How many units it has killed, read out wherever it is `Some`. `None` for something the host
-    /// finds has no kills of its own to read out: without a weapon, that is a building, a
-    /// transport, whose passengers make its kills and keep them, a resource, or a unit with nothing
-    /// to kill with, such as a medic or a larva.
+    /// How many units it has killed, read out wherever it is `Some`, a count of 0 included. For a
+    /// transport or a bunker, whose passengers make its kills and keep them, that is what the units
+    /// inside it have killed between them. `None` for something that can't kill, so has no count to
+    /// read out: without a weapon, that is a building, a transport with nothing aboard that can
+    /// kill, a resource, or a unit with nothing to kill with, such as a medic or a larva.
     pub kills: Option<u32>,
     /// The one line the console writes under a unit selected alone. `None` for nothing to say, and
     /// only read out for a unit selected alone, so a host may leave it `None` for any other.
@@ -365,6 +368,23 @@ const SPELL_GLYPH_SHARE: f32 = 0.68;
 /// The color a spell's mark is drawn in: the green the console names a parasite or blindness in.
 const SPELL_MARK_COLOR: Color32 = theme::TEXT_POSITIVE;
 
+/// The badge a morphing unit's small tile carries in its bottom right corner, showing the egg or
+/// cocoon it is for now: a square under half the tile across, kept between a size the icon can
+/// still be made out at and one that would hide what the tile shows the unit turning into, set in
+/// from the corner far enough to keep clear of the tile's edge, with the icon fitted into it with a
+/// little padding all round.
+const MORPH_BADGE_SHARE: f32 = 0.42;
+const MORPH_BADGE_MIN: f32 = 16.0;
+const MORPH_BADGE_MAX: f32 = 28.0;
+const MORPH_BADGE_INSET: f32 = 2.0;
+const MORPH_BADGE_PADDING: f32 = 2.0;
+/// How opaque the badge's dark ground is, and how strongly its edge is drawn: enough to part the
+/// badge from the icon under it.
+const MORPH_BADGE_GROUND_ALPHA: f32 = 0.94;
+const MORPH_BADGE_EDGE_ALPHA: f32 = 0.55;
+/// Text size of the code written in the badge where the host has no icon to draw.
+const MORPH_BADGE_CODE_SIZE: f32 = 9.0;
+
 /// The most of the owner's line the subject's status may take. The game's own lines fit in it, so a
 /// long owner's name gives way to one of those, and a longer status is cut short here instead.
 const STATUS_SHARE: f32 = 0.5;
@@ -629,6 +649,17 @@ pub struct SelectionOutcome {
     pub rect: Rect,
     /// A unit of the selection the watcher clicked.
     pub clicked: Option<SelectedUnitClick>,
+    /// Where on screen the grid of a selection of several drew each unit's tile, by the unit's
+    /// place in [`SelectionView::units`]. Empty while the panel draws any other reading, and while
+    /// it is on its way out.
+    pub tiles: Vec<Rect>,
+}
+
+/// What the panel's body did this frame.
+struct BodyOutcome {
+    clicked: Option<SelectedUnitClick>,
+    /// The grid's tiles, by unit (see [`SelectionOutcome::tiles`]).
+    tiles: Vec<Rect>,
 }
 
 /// A click on one of the selected units, by its place in [`SelectionView::units`].
@@ -683,9 +714,25 @@ pub fn render_selection_view(
         })
         .inner
     })?;
+    // The panel's entrance slides its layer, which moves what is drawn in it on screen but not the
+    // rects it was laid out with.
+    let to_screen = ctx
+        .layer_transform_to_global(inner.response.layer_id)
+        .unwrap_or_default();
+    let tiles = if shown {
+        inner
+            .inner
+            .tiles
+            .into_iter()
+            .map(|t| to_screen * t)
+            .collect()
+    } else {
+        Vec::new()
+    };
     Some(SelectionOutcome {
         rect: inner.response.rect,
-        clicked: inner.inner,
+        clicked: inner.inner.clicked,
+        tiles,
     })
 }
 
@@ -694,12 +741,12 @@ pub(crate) fn fits(slot: StackSlot) -> bool {
     slot.room() >= PANEL_HEIGHT
 }
 
-fn draw_body(ui: &mut Ui, view: &SelectionView) -> Option<SelectedUnitClick> {
+fn draw_body(ui: &mut Ui, view: &SelectionView) -> BodyOutcome {
     let (body, _) = ui.allocate_exact_size(vec2(CONTENT_WIDTH, BODY_HEIGHT), Sense::hover());
     let case = view.case();
-    match case {
+    let clicked = match case {
         SelectionCase::Empty => None,
-        SelectionCase::Many => draw_grid(ui, body, &view.units),
+        SelectionCase::Many => return draw_grid(ui, body, &view.units),
         SelectionCase::Unit => view
             .units
             .first()
@@ -708,6 +755,10 @@ fn draw_body(ui: &mut Ui, view: &SelectionView) -> Option<SelectedUnitClick> {
             .units
             .first()
             .and_then(|subject| draw_subject(ui, body, subject, case)),
+    };
+    BodyOutcome {
+        clicked,
+        tiles: Vec::new(),
     }
 }
 
@@ -759,8 +810,9 @@ fn unit_target(ui: &Ui, tile: Rect, index: usize) -> Option<SelectedUnitClick> {
 ///
 /// Centered in the body: with no column of text beside it the grid is the whole of what the panel has
 /// to say, but for that one number.
-fn draw_grid(ui: &Ui, body: Rect, units: &[SelectedUnitView]) -> Option<SelectedUnitClick> {
+fn draw_grid(ui: &Ui, body: Rect, units: &[SelectedUnitView]) -> BodyOutcome {
     let mut clicked = None;
+    let mut tiles = Vec::with_capacity(units.len().min(SelectionView::MAX_UNITS));
     let size = vec2(
         GRID_SLOT * GRID_COLUMNS as f32 + GRID_GAP * (GRID_COLUMNS as f32 - 1.0),
         GRID_ROW * GRID_ROWS as f32 + GRID_ROW_GAP,
@@ -778,6 +830,7 @@ fn draw_grid(ui: &Ui, body: Rect, units: &[SelectedUnitView]) -> Option<Selected
         );
         paint_small_tile(ui, tile, unit, SLOT_CODE_SIZE, GRID_BARS);
         clicked = clicked.or(unit_target(ui, tile, index));
+        tiles.push(tile);
     }
     // Only from the units with kills of their own to read out, and none at all for a selection
     // without any, such as a group of shuttles and observers.
@@ -812,7 +865,7 @@ fn draw_grid(ui: &Ui, body: Rect, units: &[SelectedUnitView]) -> Option<Selected
             Align::RIGHT,
         );
     }
-    clicked
+    BodyOutcome { clicked, tiles }
 }
 
 /// Draws a building, or anything making or carrying something: the subject with what it has left
@@ -1289,11 +1342,7 @@ fn draw_upgrade_chip(ui: &Ui, rect: Rect, upgrade: &UnitUpgradeView, hovered: bo
         Stroke::new(theme::HAIRLINE, theme::alpha(BLUE80, 0.25)),
         StrokeKind::Inside,
     ));
-    ui.painter().galley(
-        plate.center() - galley.size() * 0.5,
-        galley,
-        theme::TEXT_PRIMARY,
-    );
+    text::paint(ui.painter(), plate.center() - galley.size() * 0.5, galley);
 }
 
 /// Names the stat-row item under the pointer, then its armor, shield armor, or weapon damage.
@@ -1594,9 +1643,16 @@ fn tile_bars(unit: &SelectedUnitView, bars: TileBars) -> Vec<(f32, Color32)> {
 }
 
 /// Paints one unit as a small tile with bars of what it has left under it, which is how the console
-/// draws every unit that is one of several.
+/// draws every unit that is one of several. A unit that is morphing is drawn as what it is turning
+/// into, with a badge of what it is for now (see [`paint_morph_badge`]).
 fn paint_small_tile(ui: &Ui, tile: Rect, unit: &SelectedUnitView, code_size: f32, bars: TileBars) {
-    paint_unit_tile(ui, tile, unit, None, code_size);
+    match morph_target(unit) {
+        Some(target) => {
+            paint_unit_tile_as(ui, tile, unit, target, None, code_size);
+            paint_morph_badge(ui, tile, unit.icon);
+        }
+        None => paint_unit_tile(ui, tile, unit, None, code_size),
+    }
     let mut top = tile.bottom();
     for (fill, color) in tile_bars(unit, bars) {
         let bar = Rect::from_min_size(
@@ -1641,14 +1697,26 @@ fn paint_unit_tile(
     edge: Option<Color32>,
     code_size: f32,
 ) {
+    paint_unit_tile_as(ui, tile, unit, unit.icon, edge, code_size);
+}
+
+/// Paints a unit's tile as [`paint_unit_tile`] does, with `icon` in place of the unit's own.
+fn paint_unit_tile_as(
+    ui: &Ui,
+    tile: Rect,
+    unit: &SelectedUnitView,
+    icon: ProductionIcon,
+    edge: Option<Color32>,
+    code_size: f32,
+) {
     if unit.hallucination {
         // The dashes stand in for the edge, which would otherwise join them up.
         paint_tile(ui, tile, Some(Color32::TRANSPARENT), 1.0);
         paint_dashed_edge(ui, tile);
-        paint_icon(ui, tile, unit.icon, code_size, HALLUCINATION_ALPHA);
+        paint_icon(ui, tile, icon, code_size, HALLUCINATION_ALPHA);
     } else {
         paint_tile(ui, tile, edge, 1.0);
-        paint_icon(ui, tile, unit.icon, code_size, 1.0);
+        paint_icon(ui, tile, icon, code_size, 1.0);
     }
     paint_spell_marks(ui, tile, unit);
 }
@@ -1719,6 +1787,57 @@ fn paint_spell_marks(ui: &Ui, tile: Rect, unit: &SelectedUnitView) {
             true,
         );
     }
+}
+
+/// What `unit` is turning into, as the icon of it, or `None` for a unit that is not morphing.
+///
+/// A morph is the one kind of production with no queue and a subject of its own to turn into: a
+/// carrier or a reaver building fighters has a queue, and a building going up or an archon forming
+/// is making itself rather than something else.
+fn morph_target(unit: &SelectedUnitView) -> Option<ProductionIcon> {
+    unit.production
+        .as_ref()
+        .filter(|production| production.queue.is_none() && production.subject.is_none())
+        .map(|production| production.icon)
+}
+
+/// Paints `icon`, the egg or cocoon a morphing unit is for now, as a badge in the bottom right
+/// corner of its `tile`: on a dark ground with a hairline edge, which parts it from the icon of
+/// what the unit is turning into under it. The badge is what tells such a tile from one of a unit
+/// that has already hatched.
+fn paint_morph_badge(ui: &Ui, tile: Rect, icon: ProductionIcon) {
+    let size = (tile.width() * MORPH_BADGE_SHARE).clamp(MORPH_BADGE_MIN, MORPH_BADGE_MAX);
+    let badge = Rect::from_min_size(
+        pos2(
+            tile.right() - MORPH_BADGE_INSET - size,
+            tile.bottom() - MORPH_BADGE_INSET - size,
+        ),
+        vec2(size, size),
+    );
+    let corner_radius = theme::radius(theme::RADIUS_TIGHT);
+    ui.painter().rect_filled(
+        badge,
+        corner_radius,
+        theme::alpha(GREY_BLUE10, MORPH_BADGE_GROUND_ALPHA),
+    );
+    ui.painter().add(Shape::rect_stroke(
+        badge,
+        corner_radius,
+        Stroke::new(
+            theme::HAIRLINE,
+            theme::alpha(BLUE80, MORPH_BADGE_EDGE_ALPHA),
+        ),
+        StrokeKind::Inside,
+    ));
+    // paint_icon sets its art in from the rect it is given by a tile's padding, which is more than
+    // a badge has room for, so the rect is grown by the difference.
+    paint_icon(
+        ui,
+        badge.expand(theme::SPACE_XS - MORPH_BADGE_PADDING),
+        icon,
+        MORPH_BADGE_CODE_SIZE,
+        1.0,
+    );
 }
 
 /// Paints an eye `width` across centered on `center` in `color`, struck through where `struck`, the
@@ -2008,6 +2127,39 @@ mod tests {
         // What is being made is read before what is being carried, for the thing doing both.
         factory.cargo = vec![carried((40, 40), None, 0x00, 1)];
         assert_eq!(selection(vec![factory]).case(), SelectionCase::Producing);
+    }
+
+    #[test]
+    fn only_a_unit_turning_into_another_has_a_morph_target() {
+        let making = |queue, subject| {
+            let mut unit = unit((200, 200), None, 0x24);
+            unit.production = Some(ProductionProgressView {
+                icon: ProductionIcon {
+                    index: 0x25,
+                    ..unit.icon
+                },
+                name: None,
+                progress: 0.5,
+                queue,
+                subject,
+            });
+            unit
+        };
+
+        let egg = making(None, None);
+        assert_eq!(morph_target(&egg).map(|icon| icon.index), Some(0x25));
+
+        let carrier = making(Some(Vec::new()), None);
+        assert_eq!(morph_target(&carrier), None, "fighters are not a morph");
+        let reaver = making(Some(vec![egg.icon]), None);
+        assert_eq!(morph_target(&reaver), None, "a queued build is not a morph");
+
+        for subject in [SubjectProgress::Construction, SubjectProgress::Summoning] {
+            let forming = making(None, Some(subject));
+            assert_eq!(morph_target(&forming), None, "{subject:?} makes itself");
+        }
+
+        assert_eq!(morph_target(&unit((40, 40), None, 0x25)), None);
     }
 
     #[test]

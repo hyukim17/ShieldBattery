@@ -68,6 +68,7 @@ export interface UserRestrictedNotificationData extends BaseNotificationData {
   kind: RestrictionKind
   endTime: number
   reason?: RestrictionReason
+  gameId?: string
 }
 
 type UserRestrictedSearchNotificationData = MakeSearchable<UserRestrictedNotificationData>
@@ -380,6 +381,33 @@ export async function clearMatching(
       SET visible = false
       WHERE visible = true AND ${sqlConcat(' AND ', criteria)}
       RETURNING id, user_id;
+    `)
+    return result.rows.map(row => ({ id: row.id, userId: row.user_id }))
+  } finally {
+    done()
+  }
+}
+
+/**
+ * Marks every visible friend request notification sent by a deleted account as not visible, for
+ * every user, and returns which ones were cleared so their owners' clients can be updated. The
+ * sender is compared as text because the `from` property of other kinds of notification may hold
+ * values that aren't user IDs.
+ */
+export async function clearFriendRequestsFromDeletedAccounts(): Promise<
+  Array<{ id: string; userId: SbUserId }>
+> {
+  const { client, done } = await db()
+  try {
+    const result = await client.query<{ id: string; user_id: SbUserId }>(sql`
+      UPDATE notifications n
+      SET visible = false
+      FROM account_deletions ad
+      WHERE n.visible = true
+        AND n.data->>'type' = ${NotificationType.FriendRequest}
+        AND n.data->>'from' = ad.user_id::text
+        AND ad.finalized_at IS NOT NULL
+      RETURNING n.id, n.user_id;
     `)
     return result.rows.map(row => ({ id: row.id, userId: row.user_id }))
   } finally {

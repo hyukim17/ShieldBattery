@@ -1,35 +1,79 @@
 import { ResultOf } from '@graphql-typed-document-node/core'
-import { useState } from 'react'
+import { ReactNode, useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import styled from 'styled-components'
 import { useMutation, useQuery } from 'urql'
-import { Link, Route, Switch } from 'wouter'
+import { Link, Route, Switch, useSearch } from 'wouter'
 import swallowNonBuiltins from '../../common/async/swallow-non-builtins'
 import { getGameDurationString } from '../../common/games/games'
 import { replayFrameForSeconds } from '../../common/games/replay-timestamp'
 import { urlPath } from '../../common/urls'
 import { SbUserId } from '../../common/users/sb-user-id'
+import {
+  AdminGetBansResponse,
+  AdminGetRestrictionsResponse,
+  banSourceToLabel,
+} from '../../common/users/user-network'
+import { useSelfPermissions, useSelfUser } from '../auth/auth-utils'
 import { openDialog, openSimpleDialog } from '../dialogs/action-creators'
 import { DialogType } from '../dialogs/dialog-type'
+import { ThunkAction } from '../dispatch-registry'
 import { graphql } from '../gql'
-import { GameReportReason, GameReportResolution } from '../gql/graphql'
+import { GameReportFilter, GameReportReason, GameReportResolution } from '../gql/graphql'
 import { longTimestamp, NarrowDuration } from '../i18n/date-formats'
 import { useFormat } from '../i18n/locale-formats'
 import { MaterialIcon } from '../icons/material/material-icon'
 import logger from '../logging/logger'
-import { FilledButton, OutlinedButton } from '../material/button'
+import { FilledButton, IconButton, OutlinedButton } from '../material/button'
 import { Card } from '../material/card'
 import { CheckBox } from '../material/check-box'
+import { SelectOption } from '../material/select/option'
+import { Select } from '../material/select/select'
 import { TextField } from '../material/text-field'
-import { push } from '../navigation/routing'
+import { Tooltip } from '../material/tooltip'
+import { push, replace } from '../navigation/routing'
+import { RequestHandlingSpec } from '../network/abortable-thunk'
 import { LoadingDotsArea } from '../progress/dots'
+import { useNow } from '../react/date-hooks'
 import { useAppDispatch } from '../redux-hooks'
 import { watchReplayFromUrl } from '../replays/action-creators'
 import { ContainerLevel, containerStyles } from '../styles/colors'
 import { selectableTextContainer } from '../styles/text-selection'
-import { bodyLarge, bodyMedium, labelMedium, titleLarge, titleMedium } from '../styles/typography'
+import {
+  bodyLarge,
+  bodyMedium,
+  bodySmall,
+  labelMedium,
+  singleLine,
+  titleLarge,
+  titleMedium,
+} from '../styles/typography'
+import { adminGetUserBanHistory, adminGetUserRestrictions } from '../users/action-creators'
+import { formatPunishmentLength, isPermanentEndTime } from '../users/admin/punishment-labels'
 import { ConnectedUsername } from '../users/connected-username'
+import { parseUserIdParam, UserFilterChip } from '../users/user-filter-chip'
+import { UserProfileSubPage } from '../users/user-profile-sub-page'
+import { DenseUsernameFieldSlot, UsernameField } from '../users/username-field'
 import { getGameReplayTimestampUrl, getGameResultsUrl } from './action-creators'
+import { getChatSides } from './chat-transcript'
+import { ReportChatTranscript } from './chat-transcript-display'
+import {
+  gameReportReasonToLabel,
+  gameReportResolutionToLabel,
+  gameReportResolvedTone,
+} from './game-report-labels'
+import {
+  ActivePunishment,
+  activePunishmentLabel,
+  activePunishments,
+  PunishFromReportOutcome,
+  punishmentKindLabel,
+  punishmentsForReport,
+  punishmentStatus,
+  ReportPunishment,
+  ReportRole,
+  UserPunishmentHistory,
+} from './report-punishments'
 
 const AdminGameReportsListQuery = graphql(/* GraphQL */ `
   query AdminGameReportsList($filter: GameReportFilter, $first: Int, $after: String) {
@@ -82,9 +126,11 @@ const AdminGameReportQuery = graphql(/* GraphQL */ `
       }
       game {
         id
+        startTime
         config {
           __typename
           ... on GameConfigDataLobby {
+            gameType
             teams {
               isComputer
               user {
@@ -94,6 +140,7 @@ const AdminGameReportQuery = graphql(/* GraphQL */ `
             }
           }
           ... on GameConfigDataMatchmaking {
+            gameType
             teams {
               isComputer
               user {
@@ -108,6 +155,19 @@ const AdminGameReportQuery = graphql(/* GraphQL */ `
         replayFileId
         hash
         url
+      }
+      replays {
+        replayFileId
+        hash
+        url
+        uploadedByUserId
+        frames
+      }
+      draftMessages {
+        id
+        userId
+        sentAt
+        text
       }
       reporterStats {
         total
@@ -161,23 +221,6 @@ const ResolveSiblingReportsMutation = graphql(/* GraphQL */ `
   }
 `)
 
-function reasonToLabel(reason: GameReportReason): string {
-  switch (reason) {
-    case GameReportReason.Cheating:
-      return 'Cheating or exploiting'
-    case GameReportReason.Abandoning:
-      return 'Left the game'
-    case GameReportReason.Griefing:
-      return 'Griefing'
-    case GameReportReason.AbusiveChat:
-      return 'Abusive chat'
-    case GameReportReason.Other:
-      return 'Other'
-    default:
-      return reason satisfies never
-  }
-}
-
 /** Describes when, in game time, a report filed while its game was being played was made. */
 function ReportedGameTime({
   gameId,
@@ -210,21 +253,6 @@ function ReportedGameTime({
   )
 }
 
-function resolutionToLabel(resolution: GameReportResolution): string {
-  switch (resolution) {
-    case GameReportResolution.Actioned:
-      return 'Actioned'
-    case GameReportResolution.Dismissed:
-      return 'Dismissed'
-    case GameReportResolution.Abusive:
-      return 'Abusive report'
-    case GameReportResolution.Duplicate:
-      return 'Duplicate'
-    default:
-      return resolution satisfies never
-  }
-}
-
 /** "Pending" / the resolution label / "Resolved" for a report's resolved state. */
 function resolvedStatusLabel(
   resolvedAt: unknown,
@@ -233,25 +261,7 @@ function resolvedStatusLabel(
   if (!resolvedAt) {
     return 'Pending'
   }
-  return resolution ? resolutionToLabel(resolution) : 'Resolved'
-}
-
-/**
- * Color tone for a resolved state in the incident overview. Only outcomes that reflect real action
- * (`Actioned`/`Duplicate`) read as positive; `Dismissed`/`Abusive` are muted so they don't look
- * "handled well" at a glance, and anything unresolved stays amber ("still pending").
- */
-function siblingStatusTone(
-  resolvedAt: unknown,
-  resolution: GameReportResolution | null | undefined,
-): 'positive' | 'muted' | 'pending' {
-  if (!resolvedAt) {
-    return 'pending'
-  }
-  return resolution === GameReportResolution.Actioned ||
-    resolution === GameReportResolution.Duplicate
-    ? 'positive'
-    : 'muted'
+  return resolution ? gameReportResolutionToLabel(resolution) : 'Resolved'
 }
 
 const Content = styled.div`
@@ -273,10 +283,16 @@ const HeadlineAndButton = styled.div`
   margin-bottom: 8px;
 `
 
-const ButtonWithCheckBox = styled.div`
+const FilterBar = styled.div`
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 24px;
+  gap: 16px;
+  margin-bottom: 16px;
+`
+
+const FilterSelect = styled(Select)`
+  flex: 0 0 240px;
 `
 
 const ErrorText = styled.div`
@@ -287,6 +303,11 @@ const ErrorText = styled.div`
 const NotFoundText = styled.div`
   ${bodyLarge};
   color: var(--theme-on-surface-variant);
+`
+
+const EmptyText = styled(NotFoundText)`
+  padding: 32px 16px;
+  text-align: center;
 `
 
 const SiblingList = styled.div`
@@ -370,10 +391,63 @@ const DateCell = styled(TableCell)`
   flex-shrink: 0;
 `
 
+// The filter button is positioned over the cell's right edge rather than taking layout space, so
+// the cell's width goes to the name. While the row is hovered or focused the name's room shrinks to
+// leave the button clear, so a long name's tail never sits under it; names shorter than that room
+// don't move.
 const UserCell = styled(TableCell)`
-  width: 148px;
+  position: relative;
+  width: 160px;
   flex-grow: 0;
   flex-shrink: 0;
+
+  display: flex;
+  align-items: center;
+
+  /* The filter button is taller than the cell's text, so the cell's vertical padding goes. */
+  padding-top: 0;
+  padding-bottom: 0;
+  padding-right: 0;
+`
+
+const UserName = styled.div`
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+
+  ${TableRow}:hover &,
+  ${TableRow}:focus-within & {
+    max-width: calc(100% - 32px);
+  }
+`
+
+const RowFilterButtonSlot = styled(Tooltip)`
+  position: absolute;
+  top: 50%;
+  right: 2px;
+  width: 28px;
+  height: 28px;
+  transform: translateY(-50%);
+
+  opacity: 0;
+  transition: opacity 100ms linear;
+
+  ${TableRow}:hover &,
+  &:focus-within {
+    opacity: 1;
+  }
+`
+
+const RowFilterButton = styled(IconButton)`
+  width: 28px;
+  min-height: 28px;
+  height: 28px;
+
+  &:focus-visible {
+    outline-offset: -2px;
+  }
 `
 
 const ReasonCell = styled(TableCell)`
@@ -412,39 +486,181 @@ export function AdminGameReports() {
 
 const PAGE_SIZE = 50
 
+const REPORTED_USER_PARAM = 'reportedUserId'
+const REPORTER_PARAM = 'reporterId'
+const REASON_PARAM = 'reason'
+const RESOLUTION_PARAM = 'resolution'
+const RESOLVED_PARAM = 'resolved'
+
+interface GameReportListFilters {
+  reportedUserId: SbUserId | undefined
+  reporterId: SbUserId | undefined
+  reason: GameReportReason | undefined
+  resolution: GameReportResolution | undefined
+  includeResolved: boolean
+}
+
+function parseEnum<T extends string>(values: Record<string, T>, value: string | null) {
+  return Object.values(values).find(v => v === value)
+}
+
+/**
+ * Parses the search string into list filters. Values that aren't valid (ids that aren't positive
+ * integers, unknown reasons or resolutions) are treated as absent. Only resolved reports have a
+ * resolution, so a resolution filter implies `includeResolved` whatever `resolved` says.
+ */
+function filtersFromQuery(query: string): GameReportListFilters {
+  const params = new URLSearchParams(query)
+  const resolution = parseEnum(GameReportResolution, params.get(RESOLUTION_PARAM))
+  return {
+    reportedUserId: parseUserIdParam(params.get(REPORTED_USER_PARAM)),
+    reporterId: parseUserIdParam(params.get(REPORTER_PARAM)),
+    reason: parseEnum(GameReportReason, params.get(REASON_PARAM)),
+    resolution,
+    includeResolved: params.get(RESOLVED_PARAM) === 'true' || !!resolution,
+  }
+}
+
+type GameReportListFilterChanges = {
+  [K in keyof GameReportListFilters]?: GameReportListFilters[K] | null
+}
+
+/**
+ * Writes filter changes into the current URL's query string, replacing the history entry so the
+ * list (and going back to it from a report) keeps them without each change adding an entry. A
+ * `null` value clears that filter; fields that aren't mentioned are left alone.
+ */
+function updateFiltersInUrl(changes: GameReportListFilterChanges) {
+  const params = new URLSearchParams(location.search)
+  const setOrDelete = (name: string, value: string | number | undefined | null) => {
+    if (value === undefined) {
+      return
+    }
+    if (value === null || value === '') {
+      params.delete(name)
+    } else {
+      params.set(name, String(value))
+    }
+  }
+  setOrDelete(REPORTED_USER_PARAM, changes.reportedUserId)
+  setOrDelete(REPORTER_PARAM, changes.reporterId)
+  setOrDelete(REASON_PARAM, changes.reason)
+  setOrDelete(RESOLUTION_PARAM, changes.resolution)
+  if (changes.includeResolved !== undefined) {
+    setOrDelete(RESOLVED_PARAM, changes.includeResolved ? 'true' : null)
+  }
+  replace({ pathname: location.pathname, search: params.toString() })
+}
+
+function filterToQueryVariable(filters: GameReportListFilters): GameReportFilter {
+  const filter: GameReportFilter = {}
+  if (filters.includeResolved) {
+    filter.includeResolved = true
+  }
+  if (filters.reportedUserId) {
+    filter.reportedUserId = filters.reportedUserId
+  }
+  if (filters.reporterId) {
+    filter.reporterId = filters.reporterId
+  }
+  if (filters.reason) {
+    filter.reason = filters.reason
+  }
+  if (filters.resolution) {
+    filter.resolution = filters.resolution
+  }
+  return filter
+}
+
 function AdminGameReportsList() {
-  const [includeResolved, setIncludeResolved] = useState(false)
-  // One `after` cursor per loaded page (the first page has none). We page with cursors rather than
-  // growing `first`, because the server clamps `first` to 100 — an ever-growing page size would
-  // silently stop returning new rows past that.
-  const [pageCursors, setPageCursors] = useState<Array<string | null>>([null])
+  const query = useSearch()
+  const filters = filtersFromQuery(query)
+  const { reportedUserId, reporterId, reason, resolution, includeResolved } = filters
   // Bumped on refresh to re-mount the pages and force a fresh fetch.
   const [refreshToken, setRefreshToken] = useState(0)
 
-  const resetToFirstPage = () => setPageCursors([null])
+  // Anything other than "Include resolved" narrows the list beyond the default queue
+  const hasNarrowingFilters = !!(reportedUserId || reporterId || reason || resolution)
 
   return (
     <Content>
       <HeadlineAndButton>
         <PageHeadline>Game reports</PageHeadline>
-        <ButtonWithCheckBox>
-          <CheckBox
-            label='Include resolved'
-            checked={includeResolved}
-            onChange={() => {
-              setIncludeResolved(v => !v)
-              resetToFirstPage()
-            }}
-          />
-          <FilledButton
-            label='Refresh'
-            onClick={() => {
-              resetToFirstPage()
-              setRefreshToken(t => t + 1)
-            }}
-          />
-        </ButtonWithCheckBox>
+        <FilledButton label='Refresh' onClick={() => setRefreshToken(t => t + 1)} />
       </HeadlineAndButton>
+      <FilterBar>
+        <DenseUsernameFieldSlot>
+          <UsernameField
+            label='Reported player'
+            dense={true}
+            onPick={user => updateFiltersInUrl({ reportedUserId: user.id })}
+          />
+        </DenseUsernameFieldSlot>
+        <DenseUsernameFieldSlot>
+          <UsernameField
+            label='Reporter'
+            dense={true}
+            onPick={user => updateFiltersInUrl({ reporterId: user.id })}
+          />
+        </DenseUsernameFieldSlot>
+        <FilterSelect
+          label='Reason'
+          value={reason ?? ''}
+          dense={true}
+          allowErrors={false}
+          onChange={(value: GameReportReason | '') =>
+            updateFiltersInUrl({ reason: value || null })
+          }>
+          <SelectOption value='' text='Any reason' />
+          {Object.values(GameReportReason).map(r => (
+            <SelectOption key={r} value={r} text={gameReportReasonToLabel(r)} />
+          ))}
+        </FilterSelect>
+        <FilterSelect
+          label='Resolution'
+          value={resolution ?? ''}
+          dense={true}
+          allowErrors={false}
+          onChange={(value: GameReportResolution | '') =>
+            // Only resolved reports have a resolution, so picking one shows resolved reports too
+            updateFiltersInUrl({
+              resolution: value || null,
+              includeResolved: value ? true : undefined,
+            })
+          }>
+          <SelectOption value='' text='Any resolution' />
+          {Object.values(GameReportResolution).map(r => (
+            <SelectOption key={r} value={r} text={gameReportResolutionToLabel(r)} />
+          ))}
+        </FilterSelect>
+        <CheckBox
+          label='Include resolved'
+          checked={includeResolved}
+          // Excluding resolved reports also drops the resolution filter, which only matches
+          // resolved reports
+          onChange={() =>
+            updateFiltersInUrl(
+              includeResolved
+                ? { includeResolved: false, resolution: null }
+                : { includeResolved: true },
+            )
+          }
+        />
+        {reportedUserId ? (
+          <UserFilterChip
+            prefix='Reported'
+            userId={reportedUserId}
+            onClear={() => updateFiltersInUrl({ reportedUserId: null })}
+          />
+        ) : null}
+        {reporterId ? (
+          <UserFilterChip
+            prefix='Reporter'
+            userId={reporterId}
+            onClear={() => updateFiltersInUrl({ reporterId: null })}
+          />
+        ) : null}
+      </FilterBar>
       <ReportTable>
         <TableHeader>
           <DateCell>Date</DateCell>
@@ -454,18 +670,39 @@ function AdminGameReportsList() {
           <DetailsCell>Details</DetailsCell>
           <ResolvedCell>Resolved</ResolvedCell>
         </TableHeader>
-        {pageCursors.map((cursor, i) => (
-          <GameReportsPage
-            key={`${refreshToken}:${cursor ?? 'first'}`}
-            includeResolved={includeResolved}
-            after={cursor}
-            isLastPage={i === pageCursors.length - 1}
-            onLoadMore={endCursor => setPageCursors(prev => [...prev, endCursor])}
-          />
-        ))}
+        {/* Keyed on the filters so a change starts over with fresh page cursors */}
+        <PagedReports
+          key={`${reportedUserId}|${reporterId}|${reason}|${resolution}|${includeResolved}|${refreshToken}`}
+          filters={filters}
+          hasNarrowingFilters={hasNarrowingFilters}
+        />
       </ReportTable>
     </Content>
   )
+}
+
+function PagedReports({
+  filters,
+  hasNarrowingFilters,
+}: {
+  filters: GameReportListFilters
+  hasNarrowingFilters: boolean
+}) {
+  // One `after` cursor per loaded page (the first page has none). We page with cursors rather than
+  // growing `first`, because the server clamps `first` to 100 — an ever-growing page size would
+  // silently stop returning new rows past that.
+  const [pageCursors, setPageCursors] = useState<Array<string | null>>([null])
+
+  return pageCursors.map((cursor, i) => (
+    <GameReportsPage
+      key={cursor ?? 'first'}
+      filters={filters}
+      hasNarrowingFilters={hasNarrowingFilters}
+      after={cursor}
+      isLastPage={i === pageCursors.length - 1}
+      onLoadMore={endCursor => setPageCursors(prev => [...prev, endCursor])}
+    />
+  ))
 }
 
 /**
@@ -473,28 +710,54 @@ function AdminGameReportsList() {
  * overlay it opens, which bubble here through the React tree) shouldn't trigger the row's
  * navigation.
  */
-function RowUsername({ userId }: { userId: SbUserId }) {
+function RowUsername({
+  userId,
+  filterTooltip,
+  onFilter,
+}: {
+  userId: SbUserId
+  filterTooltip: string
+  onFilter: () => void
+}) {
   return (
-    <span onClick={e => e.stopPropagation()}>
-      <ConnectedUsername userId={userId} />
-    </span>
+    <>
+      <UserName onClick={e => e.stopPropagation()}>
+        <ConnectedUsername userId={userId} />
+      </UserName>
+      <RowFilterButtonSlot text={filterTooltip} position='top' tabIndex={-1}>
+        <RowFilterButton
+          icon={<MaterialIcon icon='filter_alt' size={18} />}
+          ariaLabel={filterTooltip}
+          onClick={e => {
+            e.stopPropagation()
+            onFilter()
+          }}
+        />
+      </RowFilterButtonSlot>
+    </>
   )
 }
 
 function GameReportsPage({
-  includeResolved,
+  filters,
+  hasNarrowingFilters,
   after,
   isLastPage,
   onLoadMore,
 }: {
-  includeResolved: boolean
+  filters: GameReportListFilters
+  hasNarrowingFilters: boolean
   after: string | null
   isLastPage: boolean
   onLoadMore: (endCursor: string) => void
 }) {
   const [{ data, fetching, error }] = useQuery({
     query: AdminGameReportsListQuery,
-    variables: { filter: { includeResolved }, first: PAGE_SIZE, after: after ?? undefined },
+    variables: {
+      filter: filterToQueryVariable(filters),
+      first: PAGE_SIZE,
+      after: after ?? undefined,
+    },
     // Show cached rows immediately but always revalidate, so Refresh (and returning from a
     // resolve) reflects server state.
     requestPolicy: 'cache-and-network',
@@ -505,22 +768,46 @@ function GameReportsPage({
 
   return (
     <>
-      {reports.map(r => (
-        <TableRow key={r.id} onClick={() => push(urlPath`/admin/game-reports/${r.id}`)}>
-          <DateCell>
-            <NarrowDuration to={new Date(r.createdAt)} />
-          </DateCell>
-          <UserCell>
-            {r.reporter ? <RowUsername userId={r.reporter.id} /> : 'Unknown user'}
-          </UserCell>
-          <UserCell>
-            {r.reportedUser ? <RowUsername userId={r.reportedUser.id} /> : 'Unknown user'}
-          </UserCell>
-          <ReasonCell>{reasonToLabel(r.reason)}</ReasonCell>
-          <DetailsCell>{r.details}</DetailsCell>
-          <ResolvedCell>{r.resolvedAt ? <MaterialIcon icon='check' /> : null}</ResolvedCell>
-        </TableRow>
-      ))}
+      {reports.map(r => {
+        const { reporter, reportedUser } = r
+        return (
+          <TableRow key={r.id} onClick={() => push(urlPath`/admin/game-reports/${r.id}`)}>
+            <DateCell>
+              <NarrowDuration to={new Date(r.createdAt)} />
+            </DateCell>
+            <UserCell>
+              {reporter ? (
+                <RowUsername
+                  userId={reporter.id}
+                  filterTooltip='Show only reports by this player'
+                  onFilter={() => updateFiltersInUrl({ reporterId: reporter.id })}
+                />
+              ) : (
+                'Unknown user'
+              )}
+            </UserCell>
+            <UserCell>
+              {reportedUser ? (
+                <RowUsername
+                  userId={reportedUser.id}
+                  filterTooltip='Show only reports against this player'
+                  onFilter={() => updateFiltersInUrl({ reportedUserId: reportedUser.id })}
+                />
+              ) : (
+                'Unknown user'
+              )}
+            </UserCell>
+            <ReasonCell>{gameReportReasonToLabel(r.reason)}</ReasonCell>
+            <DetailsCell>{r.details}</DetailsCell>
+            <ResolvedCell>{r.resolvedAt ? <MaterialIcon icon='check' /> : null}</ResolvedCell>
+          </TableRow>
+        )
+      })}
+      {data && !reports.length && !after ? (
+        <EmptyText>
+          {hasNarrowingFilters ? 'No game reports match these filters' : 'No game reports'}
+        </EmptyText>
+      ) : null}
       {fetching && !data ? <LoadingDotsArea /> : null}
       {error ? <ErrorText>Error: {error.message}</ErrorText> : null}
       {isLastPage && pageInfo?.hasNextPage && pageInfo.endCursor ? (
@@ -646,8 +933,56 @@ const RoleLabel = styled.div`
   text-transform: uppercase;
 `
 
-const SideCardName = styled.div`
+const NameRow = styled.div`
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+`
+
+const SideCardName = styled(ConnectedUsername)`
   ${titleMedium};
+  ${singleLine};
+  min-width: 0;
+`
+
+const UnknownUserName = styled(MutedText)`
+  ${titleMedium};
+`
+
+const AdminPageLink = styled(Link)`
+  width: 24px;
+  height: 24px;
+  flex-shrink: 0;
+
+  display: flex;
+  align-items: center;
+  justify-content: center;
+
+  border-radius: 4px;
+
+  &:link,
+  &:visited {
+    color: var(--theme-on-surface-variant);
+    text-decoration: none;
+  }
+
+  &:hover,
+  &:active,
+  &:focus-visible {
+    color: var(--theme-on-surface);
+    background-color: rgb(from var(--theme-on-surface) r g b / 0.08);
+    text-decoration: none;
+  }
+`
+
+const ActivePunishmentText = styled.div`
+  ${bodySmall};
+  color: var(--theme-negative);
+`
+
+const PunishButton = styled(OutlinedButton)`
+  width: 100%;
 `
 
 const StatsGrid = styled.div`
@@ -721,24 +1056,48 @@ function ReportUserCard({
   user,
   stats,
   highlight,
+  activePunishments,
+  onPunish,
 }: {
   role: string
   statsLabel: string
-  user: { id: SbUserId } | null | undefined
+  user: { id: SbUserId; name: string } | null | undefined
   stats: GameReportUserStats
   /**
    * The credibility signal for this user: prior actioned reports against a reported player, or
    * prior abusive reports from a reporter. Tinted when nonzero.
    */
   highlight: 'actioned' | 'abusive'
+  /** The punishments currently in effect for this user, if the viewer can see them. */
+  activePunishments: ReadonlyArray<ActivePunishment> | undefined
+  /** Opens the punish dialog for this user. The Punish button is hidden when this is undefined. */
+  onPunish: (() => void) | undefined
 }) {
+  const longTimestampFormat = useFormat(longTimestamp)
+
   return (
     <SectionCard>
       <div>
         <RoleLabel>{role}</RoleLabel>
-        <SideCardName>
-          {user ? <ConnectedUsername userId={user.id} /> : <MutedText>Unknown user</MutedText>}
-        </SideCardName>
+        {user ? (
+          <NameRow>
+            <SideCardName userId={user.id} showTooltipForOverflow='top' />
+            <Tooltip text='Open admin page' position='top' tabIndex={-1}>
+              <AdminPageLink
+                href={urlPath`/users/${user.id}/${user.name}/${UserProfileSubPage.Admin}`}
+                aria-label='Open admin page'>
+                <MaterialIcon icon='shield_person' size={20} />
+              </AdminPageLink>
+            </Tooltip>
+          </NameRow>
+        ) : (
+          <UnknownUserName>Unknown user</UnknownUserName>
+        )}
+        {activePunishments?.map(p => (
+          <ActivePunishmentText key={p.kind}>
+            {activePunishmentLabel(p, time => longTimestampFormat.format(time))}
+          </ActivePunishmentText>
+        ))}
       </div>
       <Section>
         <SectionLabel>{statsLabel}</SectionLabel>
@@ -759,11 +1118,278 @@ function ReportUserCard({
           <Stat label='Duplicate' value={stats.duplicate} />
         </StatsGrid>
       </Section>
+      {onPunish ? <PunishButton label='Punish' onClick={onPunish} /> : null}
+    </SectionCard>
+  )
+}
+
+/** A punishment applied from a report whose resolving of the report afterwards failed. */
+interface PunishResolveFailure {
+  /** The report the failure belongs to. */
+  reportId: string
+  userName: string
+  punishment: PunishFromReportOutcome['punishment']
+}
+
+function punishedText({ userName, punishment }: PunishResolveFailure): string {
+  return `${userName} was ${punishment === 'ban' ? 'banned' : 'restricted'}`
+}
+
+/** The ban and restriction histories of a report's players, by user. */
+type PunishmentHistoriesState =
+  | { status: 'loaded'; byUser: ReadonlyMap<SbUserId, UserPunishmentHistory> }
+  | { status: 'failed'; error: Error }
+
+/**
+ * Loads the ban and restriction histories of a report's players while `enabled`. Returns the
+ * latest result (`undefined` until the first load finishes) and a function that loads them again.
+ * The previous result stays in place while a reload runs.
+ */
+function usePunishmentHistories(
+  reportedUserId: SbUserId | undefined,
+  reporterId: SbUserId | undefined,
+  enabled: boolean,
+): [state: PunishmentHistoriesState | undefined, reload: () => void] {
+  const dispatch = useAppDispatch()
+  const [state, setState] = useState<PunishmentHistoriesState>()
+  const [loadCount, setLoadCount] = useState(0)
+
+  useEffect(() => {
+    const userIds = [reportedUserId, reporterId].filter(id => id !== undefined)
+    if (!enabled || !userIds.length) {
+      return undefined
+    }
+
+    const abortController = new AbortController()
+    const { signal } = abortController
+    // Aborted requests call neither callback, so their promises never settle
+    const request = <T,>(makeThunk: (spec: RequestHandlingSpec<T>) => ThunkAction) =>
+      new Promise<T>((resolve, reject) => {
+        dispatch(makeThunk({ signal, onSuccess: resolve, onError: reject }))
+      })
+
+    Promise.all(
+      userIds.map(async userId => {
+        const [bans, restrictions] = await Promise.all([
+          request<AdminGetBansResponse>(spec => adminGetUserBanHistory(userId, spec)),
+          request<AdminGetRestrictionsResponse>(spec => adminGetUserRestrictions(userId, spec)),
+        ])
+        return [userId, { bans: bans.bans, restrictions: restrictions.restrictions }] as const
+      }),
+    )
+      .then(entries => setState({ status: 'loaded', byUser: new Map(entries) }))
+      .catch((error: Error) => setState({ status: 'failed', error }))
+
+    return () => {
+      abortController.abort()
+    }
+  }, [reportedUserId, reporterId, enabled, loadCount, dispatch])
+
+  return [state, () => setLoadCount(c => c + 1)]
+}
+
+const PunishmentList = styled.div`
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+`
+
+const PunishmentRowRoot = styled.div`
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+`
+
+const PunishmentMainLine = styled.div`
+  ${bodyMedium};
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+`
+
+const PunishmentPlayer = styled.div`
+  width: 112px;
+  flex-shrink: 0;
+  display: flex;
+  min-width: 0;
+`
+
+const PunishmentPlayerName = styled(ConnectedUsername)`
+  ${singleLine};
+  min-width: 0;
+`
+
+const PunishmentWhat = styled.div`
+  ${singleLine};
+  flex: 1 1 auto;
+  min-width: 0;
+`
+
+const PunishmentStatusText = styled.div<{ $active: boolean }>`
+  ${bodySmall};
+  flex-shrink: 0;
+  color: ${props => (props.$active ? 'var(--theme-negative)' : 'var(--theme-on-surface-variant)')};
+`
+
+const SmallErrorText = styled.div`
+  ${bodyMedium};
+  color: var(--theme-error);
+`
+
+function PunishmentActor({ actor, fallback }: { actor: SbUserId | undefined; fallback: string }) {
+  return actor !== undefined ? <ConnectedUsername userId={actor} /> : <>{fallback}</>
+}
+
+function ReportPunishmentRow({ punishment, now }: { punishment: ReportPunishment; now: number }) {
+  const longTimestampFormat = useFormat(longTimestamp)
+  const { entry } = punishment
+  const status = punishmentStatus(punishment, now)
+
+  let statusText: ReactNode
+  switch (status.status) {
+    case 'active':
+      statusText = isPermanentEndTime(status.endTime)
+        ? 'Active'
+        : `Active until ${longTimestampFormat.format(status.endTime)}`
+      break
+    case 'ended':
+      statusText = 'Ended'
+      break
+    case 'lifted':
+      statusText = (
+        <>
+          {punishment.type === 'ban' ? 'Unbanned by ' : 'Lifted by '}
+          <PunishmentActor actor={status.liftedBy} fallback='System' />
+          {status.liftedAt !== undefined ? ` · ${longTimestampFormat.format(status.liftedAt)}` : ''}
+        </>
+      )
+      break
+    default:
+      statusText = status satisfies never
+  }
+
+  return (
+    <PunishmentRowRoot>
+      <PunishmentMainLine>
+        <PunishmentPlayer>
+          <PunishmentPlayerName userId={entry.userId} showTooltipForOverflow='top' />
+        </PunishmentPlayer>
+        <PunishmentWhat>
+          {`${punishmentKindLabel(punishment)} ` +
+            `(${formatPunishmentLength(entry.startTime, entry.endTime)})`}
+        </PunishmentWhat>
+        <PunishmentStatusText $active={status.status === 'active'}>
+          {statusText}
+        </PunishmentStatusText>
+      </PunishmentMainLine>
+      <MutedText>
+        Applied by{' '}
+        {punishment.type === 'ban' ? (
+          <PunishmentActor
+            actor={punishment.entry.bannedBy}
+            fallback={banSourceToLabel(punishment.entry.source)}
+          />
+        ) : (
+          <PunishmentActor actor={punishment.entry.restrictedBy} fallback='System' />
+        )}{' '}
+        · {longTimestampFormat.format(entry.startTime)}
+      </MutedText>
+    </PunishmentRowRoot>
+  )
+}
+
+function ReportPunishmentsCard({
+  reportId,
+  playerIds,
+  histories,
+  now,
+}: {
+  reportId: string
+  playerIds: ReadonlyArray<SbUserId>
+  histories: PunishmentHistoriesState | undefined
+  now: number
+}) {
+  if (!histories) {
+    return null
+  } else if (histories.status === 'failed') {
+    return (
+      <SmallErrorText>
+        {`Couldn't load the punishments for this report: ${histories.error.message}`}
+      </SmallErrorText>
+    )
+  }
+
+  const punishments = punishmentsForReport(
+    reportId,
+    playerIds,
+    Array.from(histories.byUser.values()),
+  )
+  if (!punishments.length) {
+    return null
+  }
+
+  return (
+    <SectionCard>
+      <SectionLabel>Punishments for this report ({punishments.length})</SectionLabel>
+      <PunishmentList>
+        {punishments.map(p => (
+          <ReportPunishmentRow key={`${p.type}|${p.entry.id}`} punishment={p} now={now} />
+        ))}
+      </PunishmentList>
     </SectionCard>
   )
 }
 
 type AdminGameReport = NonNullable<ResultOf<typeof AdminGameReportQuery>['gameReport']>
+type AdminGameReportGame = NonNullable<AdminGameReport['game']>
+
+/**
+ * The reported game's chat transcript, built from the replays its players uploaded. It starts
+ * collapsed and loads when first expanded. It's keyed by report so each report starts over, while
+ * a refetch of the same one keeps its state.
+ */
+function ReportedGameChat({
+  report,
+  game,
+}: {
+  report: AdminGameReport
+  game: AdminGameReportGame
+}) {
+  const teams = game.config.teams.map(team =>
+    team.flatMap(p =>
+      p.user ? [{ id: p.user.id, name: p.user.name, isComputer: p.isComputer }] : [],
+    ),
+  )
+  const sides = getChatSides({ gameType: game.config.gameType, teams })
+  const userNames = new Map(teams.flat().map(p => [p.id, p.name]))
+
+  return (
+    <Section>
+      <ReportChatTranscript
+        key={report.id}
+        label={<SectionLabel as='span'>Chat transcript</SectionLabel>}
+        sides={sides}
+        replays={report.replays.map(r => ({
+          id: r.replayFileId,
+          uploadedByUserId: r.uploadedByUserId,
+          url: r.url,
+          hash: r.hash,
+          frames: r.frames ?? null,
+        }))}
+        draftMessages={report.draftMessages.map(m => ({
+          userId: m.userId,
+          sentAt: Date.parse(m.sentAt),
+          text: m.text,
+        }))}
+        gameStartTime={Date.parse(game.startTime)}
+        userNames={userNames}
+        reportedFrame={
+          report.gameTimeSeconds != null ? replayFrameForSeconds(report.gameTimeSeconds) : undefined
+        }
+      />
+    </Section>
+  )
+}
 
 function GameReportDetails({
   report,
@@ -771,18 +1397,35 @@ function GameReportDetails({
   onResolve,
   resolvingSiblings,
   onResolveSiblings,
+  canPunish,
+  punishmentHistories,
+  punishResolveFailure,
+  onPunished,
 }: {
   report: AdminGameReport
   resolving: boolean
   onResolve: (resolution: GameReportResolution, notes: string | undefined) => void
   resolvingSiblings: boolean
   onResolveSiblings: (resolution: GameReportResolution) => void
+  /** Whether the viewer can ban and restrict users (and see their punishment histories). */
+  canPunish: boolean
+  punishmentHistories: PunishmentHistoriesState | undefined
+  /** Shown when a punishment went through but resolving the report along with it failed. */
+  punishResolveFailure: PunishResolveFailure | undefined
+  onPunished: (
+    userName: string,
+    outcome: PunishFromReportOutcome,
+    notes: string | undefined,
+  ) => void
 }) {
   const dispatch = useAppDispatch()
+  const selfUser = useSelfUser()
   const longTimestampFormat = useFormat(longTimestamp)
+  const now = useNow(60_000)
   const [notes, setNotes] = useState('')
-  const { game, replay, reporter, siblingReports } = report
+  const { game, replay, reporter, reportedUser, siblingReports } = report
   const pendingSiblings = siblingReports.filter(s => !s.resolvedAt)
+  const playerIds = [reportedUser?.id, reporter?.id].filter(id => id !== undefined)
 
   const onWatchReplay = (fromSeconds?: number) => {
     if (!replay || !game || !IS_ELECTRON) {
@@ -809,8 +1452,36 @@ function GameReportDetails({
     )
   }
 
-  const resolve = (resolution: GameReportResolution) =>
-    onResolve(resolution, notes.trim() ? notes.trim() : undefined)
+  const trimmedNotes = () => (notes.trim() ? notes.trim() : undefined)
+  const resolve = (resolution: GameReportResolution) => onResolve(resolution, trimmedNotes())
+
+  const punishHandler = (user: { id: SbUserId; name: string } | null, role: ReportRole) => {
+    if (!canPunish || !user || user.id === selfUser?.id) {
+      return undefined
+    }
+    return () => {
+      dispatch(
+        openDialog({
+          type: DialogType.PunishFromReport,
+          initData: {
+            user: { id: user.id, name: user.name },
+            role,
+            gameReportId: report.id,
+            reportReason: report.reason,
+            reportPending: !report.resolvedAt,
+            onPunished: outcome => onPunished(user.name, outcome, trimmedNotes()),
+          },
+        }),
+      )
+    }
+  }
+  const activePunishmentsFor = (userId: SbUserId | undefined) => {
+    if (punishmentHistories?.status !== 'loaded' || userId === undefined) {
+      return undefined
+    }
+    const history = punishmentHistories.byUser.get(userId)
+    return history ? activePunishments(history, now) : undefined
+  }
 
   // Refunds only apply to ranked points, which only matchmaking games award.
   const canRefund = game?.config.__typename === 'GameConfigDataMatchmaking'
@@ -843,7 +1514,7 @@ function GameReportDetails({
         <SectionCard>
           <ReportHeader>
             <div>
-              <ReasonTitle>{reasonToLabel(report.reason)}</ReasonTitle>
+              <ReasonTitle>{gameReportReasonToLabel(report.reason)}</ReasonTitle>
               <SubmittedAt>
                 Submitted {longTimestampFormat.format(new Date(report.createdAt))}
               </SubmittedAt>
@@ -907,6 +1578,8 @@ function GameReportDetails({
             {!game ? <MutedText>Game record not available.</MutedText> : null}
             {!replay ? <MutedText>No replay available.</MutedText> : null}
           </Section>
+
+          {game ? <ReportedGameChat report={report} game={game} /> : null}
         </SectionCard>
 
         <SectionCard>
@@ -916,7 +1589,9 @@ function GameReportDetails({
                 <ResolvedIcon icon='check_circle' size={24} />
                 <div>
                   <ResolvedOutcome>
-                    {report.resolution ? resolutionToLabel(report.resolution) : 'Resolved'}
+                    {report.resolution
+                      ? gameReportResolutionToLabel(report.resolution)
+                      : 'Resolved'}
                   </ResolvedOutcome>
                   <MutedText>
                     Resolved by{' '}
@@ -935,24 +1610,22 @@ function GameReportDetails({
                   <DetailsValue>{report.resolutionNotes}</DetailsValue>
                 </Section>
               ) : null}
-              {reporter || refundButton ? (
-                <ActionRow>
-                  {reporter ? (
-                    <OutlinedButton
-                      label='Restrict this reporter'
-                      iconStart='gavel'
-                      onClick={() =>
-                        push(urlPath`/users/${reporter.id}/${reporter.name}/admin/punishments`)
-                      }
-                    />
-                  ) : null}
-                  {refundButton}
-                </ActionRow>
+              {punishResolveFailure ? (
+                <ErrorText>
+                  {`${punishedText(punishResolveFailure)}. This report had already been ` +
+                    'resolved, so its resolution was left as it is.'}
+                </ErrorText>
               ) : null}
+              {refundButton ? <ActionRow>{refundButton}</ActionRow> : null}
             </>
           ) : (
             <>
               <ResolveTitle>Resolve this report</ResolveTitle>
+              {punishResolveFailure ? (
+                <ErrorText>
+                  {`${punishedText(punishResolveFailure)}, but this report could not be resolved.`}
+                </ErrorText>
+              ) : null}
               <TextField
                 value={notes}
                 onChange={e => setNotes(e.target.value)}
@@ -991,6 +1664,15 @@ function GameReportDetails({
           )}
         </SectionCard>
 
+        {canPunish ? (
+          <ReportPunishmentsCard
+            reportId={report.id}
+            playerIds={playerIds}
+            histories={punishmentHistories}
+            now={now}
+          />
+        ) : null}
+
         {siblingReports.length ? (
           <SectionCard>
             <SectionLabel>
@@ -1011,8 +1693,8 @@ function GameReportDetails({
                       />
                     </SiblingReason>
                   ) : null}
-                  <SiblingReason>{reasonToLabel(s.reason)}</SiblingReason>
-                  <SiblingStatus $tone={siblingStatusTone(s.resolvedAt, s.resolution)}>
+                  <SiblingReason>{gameReportReasonToLabel(s.reason)}</SiblingReason>
+                  <SiblingStatus $tone={gameReportResolvedTone(s.resolvedAt, s.resolution)}>
                     {resolvedStatusLabel(s.resolvedAt, s.resolution)}
                   </SiblingStatus>
                 </SiblingRow>
@@ -1036,9 +1718,11 @@ function GameReportDetails({
         <ReportUserCard
           role='Reported player'
           statsLabel='Reports received'
-          user={report.reportedUser}
+          user={reportedUser}
           stats={report.reportedUserStats}
           highlight='actioned'
+          activePunishments={activePunishmentsFor(reportedUser?.id)}
+          onPunish={punishHandler(reportedUser ?? null, 'reported')}
         />
         <ReportUserCard
           role='Reporter'
@@ -1046,6 +1730,8 @@ function GameReportDetails({
           user={reporter}
           stats={report.reporterStats}
           highlight='abusive'
+          activePunishments={activePunishmentsFor(reporter?.id)}
+          onPunish={punishHandler(reporter ?? null, 'reporter')}
         />
       </CardColumn>
     </DetailsRoot>
@@ -1063,8 +1749,44 @@ function AdminGameReportView({ params: { reportId } }: { params: { reportId: str
     useMutation(ResolveSiblingReportsMutation)
 
   const report = data?.gameReport
+  const canPunish = !!useSelfPermissions()?.banUsers
+  const [punishmentHistories, reloadPunishmentHistories] = usePunishmentHistories(
+    report?.reportedUser?.id,
+    report?.reporter?.id,
+    canPunish,
+  )
+  const [lastPunishResolveFailure, setPunishResolveFailure] = useState<PunishResolveFailure>()
+  // This component stays mounted when navigating between reports, so a failure only counts for the
+  // report it happened on
+  const punishResolveFailure =
+    lastPunishResolveFailure?.reportId === reportId ? lastPunishResolveFailure : undefined
+
+  const onPunished = (
+    userName: string,
+    { punishment, resolveAs }: PunishFromReportOutcome,
+    notes: string | undefined,
+  ) => {
+    reloadPunishmentHistories()
+    if (!resolveAs) {
+      reexecute({ requestPolicy: 'network-only' })
+      return
+    }
+
+    setPunishResolveFailure(undefined)
+    resolveGameReport({ id: reportId, resolution: resolveAs, notes })
+      .then(result => {
+        if (result.error) {
+          // Only the resolve is left to retry: the report's normal resolve buttons do that, and
+          // they can never apply the punishment again.
+          setPunishResolveFailure({ reportId, userName, punishment })
+        }
+        reexecute({ requestPolicy: 'network-only' })
+      })
+      .catch(swallowNonBuiltins)
+  }
 
   const onResolve = (resolution: GameReportResolution, notes: string | undefined) => {
+    setPunishResolveFailure(undefined)
     resolveGameReport({ id: reportId, resolution, notes })
       .then(result => {
         if (!result.error) {
@@ -1091,11 +1813,17 @@ function AdminGameReportView({ params: { reportId } }: { params: { reportId: str
         {fetching ? <LoadingDotsArea /> : null}
         <FilledButton
           label='Refresh'
-          onClick={() => reexecute({ requestPolicy: 'network-only' })}
+          onClick={() => {
+            reexecute({ requestPolicy: 'network-only' })
+            reloadPunishmentHistories()
+          }}
         />
       </HeadlineAndButton>
       {error ? <ErrorText>Error: {error.message}</ErrorText> : null}
-      {resolveError ? <ErrorText>Error resolving: {resolveError.message}</ErrorText> : null}
+      {/* A failed resolve after a punishment is explained in the resolve card instead */}
+      {resolveError && !punishResolveFailure ? (
+        <ErrorText>Error resolving: {resolveError.message}</ErrorText>
+      ) : null}
       {resolveSiblingsError ? (
         <ErrorText>Error resolving pending reports: {resolveSiblingsError.message}</ErrorText>
       ) : null}
@@ -1106,6 +1834,10 @@ function AdminGameReportView({ params: { reportId } }: { params: { reportId: str
           onResolve={onResolve}
           resolvingSiblings={resolvingSiblings}
           onResolveSiblings={onResolveSiblings}
+          canPunish={canPunish}
+          punishmentHistories={punishmentHistories}
+          punishResolveFailure={punishResolveFailure}
+          onPunished={onPunished}
         />
       ) : null}
       {!report && !fetching && !error ? (

@@ -17,6 +17,14 @@ use super::{
 };
 
 impl BwScr {
+    /// Leaves the game the way the in-game menu's End Game does: the step loop exits once it sees
+    /// the flag, and a stalled step lets it go too (see `end_session_for_requested_exit`).
+    unsafe fn leave_game_loop(&self) {
+        unsafe {
+            self.netcode_v2.continue_game_loop.write(0);
+        }
+    }
+
     /// Reads the bottom rows of the scenario's terrain as it is loaded, from under any creep
     /// already spread over it. The game's classic palette provides a color for each base tile in
     /// either graphics mode without sampling a frame or any of its sprites.
@@ -160,6 +168,20 @@ impl BwScr {
                         self.poll_team_color_mode();
                         self.follow_unit();
                     }
+                    // The camera is moved to a followed replay player's before the frame is
+                    // drawn, so the frame shows the moved camera.
+                    let followed = if second_draw == 0 && self.is_replay.resolve() != 0 {
+                        let followed = self.first_person_follow();
+                        self.first_person_mirror_selection(followed.as_ref());
+                        self.placement_preview
+                            .set_followed(self.first_person_placement(followed.as_ref()));
+                        followed
+                    } else {
+                        None
+                    };
+                    if second_draw == 0 {
+                        self.first_person_update_viewer_cursor();
+                    }
                     // `extra_funcs` holds the game's per-frame HUD update, which must run whether
                     // or not the console is shown: it expires chat lines and cycles palettes
                     // among other things. A hidden console's art is held back by the hook on its
@@ -171,11 +193,13 @@ impl BwScr {
                     let callbacks = with_tooltip_layer_hider(extra_funcs, extra_func_len);
                     self.unit_health_bars.set_drawing(second_draw == 0);
                     self.unit_highlights.set_drawing(second_draw == 0);
+                    self.show_followed_unit_overlays();
                     orig(
                         callbacks.as_ptr() as *mut c_void,
                         callbacks.len(),
                         second_draw,
                     );
+                    self.hide_followed_unit_overlays();
                     self.unit_health_bars.set_drawing(false);
                     self.unit_highlights.set_drawing(false);
                     let renderer = self.renderer.resolve();
@@ -277,6 +301,17 @@ impl BwScr {
                     }
                     let ui_target = (self.get_render_target)(1);
                     let backbuffer = (self.get_render_target)(0);
+                    // Cursor and camera positions are in the UI target's pixels, which the game
+                    // view spans whatever the window's own resolution is.
+                    let game_view_size = ((*ui_target).width, (*ui_target).height);
+                    if game_started && !is_replay_or_obs {
+                        self.first_person_record(game_view_size);
+                    }
+                    let perspectives = if is_replay {
+                        self.first_person_frame(followed, game_view_size)
+                    } else {
+                        None
+                    };
                     let is_dx9_renderer = self
                         .dx9_renderer_vtables
                         .iter()
@@ -289,14 +324,16 @@ impl BwScr {
                     // pass scales it onto the backbuffer. The backbuffer's backend target can't
                     // tell the renderers apart, being null under Prism's DX11 as well.
                     let backbuffer_drawable = self.is_prism_renderer(renderer);
+                    // Read every frame, as the player can pick another size mid-game.
+                    let overlay_size = self.options.lock().overlay_size;
                     let render_target = if backbuffer_drawable {
-                        draw_inject::RenderTarget::backbuffer(backbuffer, ui_target)
+                        draw_inject::RenderTarget::backbuffer(backbuffer, ui_target, overlay_size)
                     } else {
                         warn_once!(
                             "The overlay draws to the UI target, as the renderer isn't Prism \
                              (DX9 renderer: {is_dx9_renderer})"
                         );
-                        draw_inject::RenderTarget::whole(ui_target, 1)
+                        draw_inject::RenderTarget::whole(ui_target, 1, overlay_size)
                     };
                     let ui_render_target =
                         draw_inject::RenderTarget::sharing_points(ui_target, 1, &render_target);
@@ -309,7 +346,7 @@ impl BwScr {
                         // which reports the game as it was before its first second.
                         let game_stats_guard = self.game_stats.lock();
                         let game_stats = game_stats_guard.as_deref();
-                        let size = render_target.size();
+                        let screen = render_target.overlay_screen();
                         // A snapshot of who has lost connection, for the survivor overlay. `None`
                         // (a replay, or a re-entrant lock) renders as an all-healthy status.
                         let disconnect_status =
@@ -402,7 +439,7 @@ impl BwScr {
                                 },
                                 apm,
                                 game_stats,
-                                size,
+                                screen,
                                 game_thread::setup_info(),
                                 &disconnect_status,
                                 net_stats.as_ref(),
@@ -414,6 +451,7 @@ impl BwScr {
                                 &self.options,
                                 &self.option_lists,
                                 &self.observer_panels,
+                                perspectives.as_ref(),
                             );
                             if cfg!(debug_assertions) {
                                 self.handle_debug_ui_actions(&overlay_out, &mut render_state);
@@ -448,11 +486,17 @@ impl BwScr {
                                 // forward a step.
                                 game_thread::add_fow_sprites_for_replay_vision_change(self);
                             }
+                            if overlay_out.guessed_vision_off | overlay_out.guessed_vision_on != 0 {
+                                self.replay_vision_choice.lock().note_guess(
+                                    overlay_out.guessed_vision_off,
+                                    overlay_out.guessed_vision_on,
+                                );
+                            }
+                            if is_replay {
+                                self.apply_perspective_vision(overlay_out.perspective_vision);
+                            }
                             if overlay_out.leave_game {
-                                // What the in-game menu's End Game does: the step loop exits
-                                // once it sees the flag, and a stalled step lets it go too (see
-                                // `end_session_for_requested_exit`).
-                                self.netcode_v2.continue_game_loop.write(0);
+                                self.leave_game_loop();
                             }
                             if let Some(unit) = overlay_out.select_unit {
                                 let units = [*unit];
@@ -692,6 +736,10 @@ impl BwScr {
             exe.hook_closure_address(
                 Renderer_Render,
                 move |renderer, commands, width, height, orig| {
+                    if crate::graphics_device::check() {
+                        self.leave_game_loop();
+                        return 0;
+                    }
                     crate::frame_pacing::render_started();
                     let draw_command_count = (*commands).draw_command_count as usize;
 
@@ -887,6 +935,10 @@ impl BwScr {
             exe.hook_closure_address(
                 Renderer_SwapBuffers,
                 move |renderer, orig| {
+                    if crate::graphics_device::is_lost() {
+                        self.leave_game_loop();
+                        return 0;
+                    }
                     crate::frame_pacing::presenting_frame();
                     let ret = {
                         let _timing = crate::frame_timing::present();

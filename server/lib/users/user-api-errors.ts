@@ -22,6 +22,7 @@ export const convertUserApiErrors = makeErrorConverterMiddleware(err => {
     case UserErrorCode.InvalidCredentials:
       throw asHttpError(403, err)
     case UserErrorCode.AccountBanned:
+    case UserErrorCode.AccountPendingDeletion:
       throw asHttpError(403, err)
     case UserErrorCode.SessionExpired:
       throw asHttpError(410, err)
@@ -42,6 +43,8 @@ export const convertUserApiErrors = makeErrorConverterMiddleware(err => {
     case UserErrorCode.InappropriateImage:
       throw asHttpError(400, err)
     case UserErrorCode.AvatarUploadRestricted:
+      throw asHttpError(403, err)
+    case UserErrorCode.NotAuthor:
       throw asHttpError(403, err)
 
     default:

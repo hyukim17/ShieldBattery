@@ -1,5 +1,4 @@
 import { useTranslation } from 'react-i18next'
-import styled from 'styled-components'
 import {
   RestrictionKind,
   RestrictionReason,
@@ -7,14 +6,14 @@ import {
 } from '../../common/users/restrictions'
 import { openDialog } from '../dialogs/action-creators'
 import { DialogType } from '../dialogs/dialog-type'
+import { navigateToGameResults } from '../games/action-creators'
 import { longTimestamp } from '../i18n/date-formats'
 import { useFormat } from '../i18n/locale-formats'
 import { MaterialIcon } from '../icons/material/material-icon'
 import { TextButton } from '../material/button'
-import { ActionableNotification } from '../notifications/notifications'
+import { ActionableNotification, NotificationDetail } from '../notifications/notifications'
 import { useAppDispatch } from '../redux-hooks'
 import { styledWithAttrs } from '../styles/styled-with-attrs'
-import { titleMedium } from '../styles/typography'
 
 const ColoredIcon = styledWithAttrs(MaterialIcon, { size: 36 })`
   flex-shrink: 0;
@@ -28,6 +27,7 @@ export interface UserRestrictedNotificationUiProps {
   kind: RestrictionKind
   endTime: number
   reason?: RestrictionReason
+  gameId?: string
 }
 
 function kindToIcon(kind: RestrictionKind): string {
@@ -45,15 +45,6 @@ function kindToIcon(kind: RestrictionKind): string {
   }
 }
 
-const SpecialText = styled.div`
-  ${titleMedium};
-  margin-top: 4px;
-
-  & + div {
-    margin-top: 12px;
-  }
-`
-
 export function UserRestrictedNotificationUi({
   ref,
   showDivider,
@@ -61,6 +52,7 @@ export function UserRestrictedNotificationUi({
   kind,
   endTime,
   reason,
+  gameId,
 }: UserRestrictedNotificationUiProps) {
   const { t } = useTranslation()
   const dispatch = useAppDispatch()
@@ -107,17 +99,17 @@ export function UserRestrictedNotificationUi({
       read={read}
       icon={<ColoredIcon icon={kindToIcon(kind)} />}
       text={
-        <span>
+        <>
           <div>{intro}</div>
           {reasonLabel !== undefined ? (
-            <>
-              <div>{t('auth.restriction.reasonLabel', 'Reason:')}</div>
-              <SpecialText>{reasonLabel}</SpecialText>
-            </>
+            <NotificationDetail label={t('auth.restriction.reasonLabel', 'Reason:')}>
+              {reasonLabel}
+            </NotificationDetail>
           ) : null}
-          <div>{t('auth.restriction.endsOn', 'This restriction will end on:')}</div>
-          <SpecialText>{endText}</SpecialText>
-        </span>
+          <NotificationDetail label={t('auth.restriction.endsOn', 'This restriction will end on:')}>
+            {endText}
+          </NotificationDetail>
+        </>
       }
       actions={[
         <TextButton
@@ -125,6 +117,15 @@ export function UserRestrictedNotificationUi({
           label={t('auth.restriction.viewRules', 'View rules')}
           onClick={() => dispatch(openDialog({ type: DialogType.Rules }))}
         />,
+        ...(gameId !== undefined
+          ? [
+              <TextButton
+                key='game'
+                label={t('auth.restriction.viewGame', 'View game')}
+                onClick={() => navigateToGameResults(gameId)}
+              />,
+            ]
+          : []),
       ]}
     />
   )

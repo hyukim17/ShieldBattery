@@ -6,6 +6,7 @@ import { promises as fsPromises } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { singleton } from 'tsyringe'
+import swallowNonBuiltins from '../../common/async/swallow-non-builtins'
 import { getErrorStack } from '../../common/errors'
 import { BattleNetLaunchFailure } from '../../common/games/battle-net-launch'
 import {
@@ -18,18 +19,19 @@ import {
   GameLaunchConfig,
   isReplayLaunchConfig,
   isReplayMapInfo,
+  isSeatlessLaunchConfig,
 } from '../../common/games/game-launch-config'
 import {
   GameLaunchErrorKind,
   GameNetworkStatus,
   GameStatus,
+  GraphicsDeviceLostInfo,
   ReportedGameStatus,
   statusToString,
 } from '../../common/games/game-status'
 import { NetcodeV2ServerSetup, NetcodeV2Setup } from '../../common/games/netcode-v2'
 import { GameClientPlayerResult } from '../../common/games/results'
 import { GameBlockRequestFailure, InGameReportRequest, InGameReportResult } from '../../common/ipc'
-import { SlotType } from '../../common/lobbies/slot'
 import { DEFAULT_LOCAL_SETTINGS } from '../../common/settings/default-settings'
 import { keepsReplaysAlongsideGames, LocalSettings } from '../../common/settings/local-settings'
 import {
@@ -55,6 +57,7 @@ import {
 } from './crash-exit-code'
 import { GameProcessReaper } from './game-process-reaper'
 import { holdHighPerformanceGpu } from './gpu-preference'
+import { logGpuResets } from './gpu-resets'
 import { MapStore } from './map-store'
 import { NetcodeV2KeyRing } from './netcode-v2-key-ring'
 import { generateNetcodeV2KeyPair, NetcodeV2KeyPair } from './netcode-v2-keys'
@@ -75,6 +78,8 @@ const DEBUG_SCREENSHOT_TIMEOUT_MS = 10000
 const RUNNING_GAME_EXIT_WAIT_MS = 5000
 // Extra history searched in the Windows event log beyond the crashed process's lifetime.
 const CRASH_EVENT_LOOKBACK_PADDING_MS = 30_000
+// Windows records a GPU reset a moment after it takes the graphics device away.
+const GPU_RESET_LOG_DELAY_MS = 5000
 // Windows writes a crash's event log entry a moment after the process dies.
 const CRASH_EVENT_RETRY_DELAY_MS = 3000
 
@@ -101,6 +106,12 @@ interface ActiveGameInfo {
    * {@link shouldRelaunchAfterExit}).
    */
   launchAttempt: number
+  /**
+   * Why Battle.net didn't launch this game, once a launch of it has asked and not been caught. A
+   * later launch of the same game doesn't ask again: nothing about Battle.net changes in the seconds
+   * between them, and waiting out another catch uses up most of the time the game has to load.
+   */
+  battleNetFailure?: BattleNetLaunchFailure
   config?: GameLaunchConfig
   /**
    * The per-session netcode v2 keypair for this game, selected from the manager's key ring once the
@@ -130,6 +141,8 @@ interface ActiveGameInfo {
    * game's status can't tell: it is also reset while a connected process keeps running.
    */
   processConnected?: boolean
+  /** Whether the current game process has reported losing its graphics device. */
+  lostGraphicsDevice?: boolean
   /**
    * The results of the game delivered once our local process has completed.
    */
@@ -231,6 +244,7 @@ export type ActiveGameManagerEvents = {
    * server being started.
    */
   gameWindowShown: [gameId: string]
+  graphicsDeviceLost: [gameId: string, info: GraphicsDeviceLostInfo]
   replaySaved: [gameId: string, path: string]
   resendReplay: [request: ResendReplayRequest]
   replayDiagnosticsRequested: [request: ReplayDiagnosticsRequest]
@@ -278,7 +292,8 @@ export class ActiveGameManager extends EventEmitter<ActiveGameManagerEvents> {
    * the ring's capacity eviction.
    */
   private pendingNetcodeV2Keys = new NetcodeV2KeyRing()
-  private serverPort = 0
+  /** The port of the game server games connect back to, or `undefined` while it isn't listening. */
+  private serverPort: number | undefined = undefined
   /** FIFO queues of pending `debugQueryState` requests, keyed by game ID. */
   private pendingDebugQueries = new Map<string, PendingDebugReply<GameDebugState>[]>()
   /** FIFO queues of pending `debugScreenshot` requests, keyed by game ID. */
@@ -322,8 +337,14 @@ export class ActiveGameManager extends EventEmitter<ActiveGameManagerEvents> {
     }
   }
 
-  setServerPort(port: number) {
+  /** Sets the port the game server listens on, or `undefined` when it isn't listening. */
+  setServerPort(port: number | undefined) {
     this.serverPort = port
+  }
+
+  /** Whether games have a game server to connect back to. */
+  isGameServerAvailable(): boolean {
+    return this.serverPort !== undefined
   }
 
   clearGameConfig(gameId: string) {
@@ -370,7 +391,12 @@ export class ActiveGameManager extends EventEmitter<ActiveGameManagerEvents> {
     }
   }
 
-  private launchGameProcess(gameId: string, attempt = 1): Promise<void> {
+  private launchGameProcess(
+    gameId: string,
+    config: GameLaunchConfig,
+    attempt = 1,
+    skipBattleNet = false,
+  ): Promise<void> {
     if (attempt > 1) {
       log.warning(`Launching game ${gameId} again, as attempt ${attempt}`)
     }
@@ -380,13 +406,24 @@ export class ActiveGameManager extends EventEmitter<ActiveGameManagerEvents> {
     // about the game any more.
     const launchId = this.processReaper.launchStarting(gameId)
     this.emit('gameProcessLaunching', gameId)
-    return doLaunch(gameId, attempt, this.serverPort, this.localSettings, this.scrSettings, () =>
-      this.waitForRunningGamesToExit(),
+    return doLaunch(
+      gameId,
+      attempt,
+      skipBattleNet,
+      this.serverPort,
+      this.localSettings,
+      this.scrSettings,
+      isSeatlessLaunchConfig(config),
+      () => this.waitForRunningGamesToExit(),
     )
       .then(
         async ({ proc, releaseGpuPreference, battleNetFailure }) => {
           if (battleNetFailure) {
             this.emit('battleNetLaunchFailed', gameId, battleNetFailure)
+            const game = this.gameFor(gameId)
+            if (game) {
+              game.battleNetFailure = battleNetFailure
+            }
           }
           const launchedAt = Date.now()
           this.processReaper.processStarted(gameId, launchId, proc)
@@ -489,7 +526,7 @@ export class ActiveGameManager extends EventEmitter<ActiveGameManagerEvents> {
     }
 
     const gameId = config.setup.gameId
-    const activeGamePromise = this.launchGameProcess(gameId)
+    const activeGamePromise = this.launchGameProcess(gameId, config)
     // Everything a game process reports (its result, the replay it saved, how that replay's upload
     // went, its transport) belongs to that process alone, so a launch never copies it from the
     // game it replaces: a replay path carried into another game would be uploaded as that game's
@@ -576,7 +613,7 @@ export class ActiveGameManager extends EventEmitter<ActiveGameManagerEvents> {
       launchAttempt: 1,
     }
     this.watchOnlyGames.set(gameId, game)
-    game.promise = this.launchGameProcess(gameId)
+    game.promise = this.launchGameProcess(gameId, config)
     log.verbose(`Creating new watch-only game ${gameId}`)
     this.setStatus(game, GameStatus.Launching)
     return gameId
@@ -710,9 +747,7 @@ export class ActiveGameManager extends EventEmitter<ActiveGameManagerEvents> {
 
     // A viewer with no seat (replay watcher or observer) gets the seatless resolution, which
     // degrades relational palettes that assume a "you" exists.
-    const seatless =
-      isReplayLaunchConfig(config) ||
-      config.setup.slots.some(s => s.type === SlotType.Observer && s.userId === config.localUser.id)
+    const seatless = isSeatlessLaunchConfig(config)
     const resolvedTeamColors = seatless
       ? resolveSeatlessTeamColors(resolvedLocal)
       : resolveTeamColors(resolvedLocal)
@@ -723,7 +758,7 @@ export class ActiveGameManager extends EventEmitter<ActiveGameManagerEvents> {
     this.emit('gameCommand', id, 'settings', {
       local,
       scr: applyLaunchOverridesToSettings(await this.scrSettings.get(), {
-        alwaysStartSd: startsInSd(resolvedLocal),
+        alwaysStartSd: startsInSd(resolvedLocal, { seatless }),
       }),
       settingsFilePath: this.scrSettings.gameFilepath,
       monitorBounds,
@@ -764,8 +799,28 @@ export class ActiveGameManager extends EventEmitter<ActiveGameManagerEvents> {
   handleSetupProgress(gameId: string, info: any) {
     const game = this.gameFor(gameId)
     if (game) {
-      this.setStatus(game, info.state, info.extra)
+      const lostGraphicsDevice = info.state === GameStatus.Error && game.lostGraphicsDevice
+      this.setStatus(
+        game,
+        info.state,
+        info.extra,
+        lostGraphicsDevice ? 'graphicsDeviceLost' : undefined,
+      )
     }
+  }
+
+  /** The game ends itself after this, or reports an error status if it was still loading. */
+  handleGraphicsDeviceLost(gameId: string, info: GraphicsDeviceLostInfo) {
+    const game = this.gameFor(gameId)
+    if (!game) {
+      return
+    }
+    log.warning(`Game ${gameId} lost its graphics device: ${JSON.stringify(info)}`)
+    game.lostGraphicsDevice = true
+    setTimeout(() => {
+      logGpuResets().catch(swallowNonBuiltins)
+    }, GPU_RESET_LOG_DELAY_MS)
+    this.emit('graphicsDeviceLost', gameId, info)
   }
 
   handleGameWindowShown(gameId: string) {
@@ -1219,6 +1274,7 @@ export class ActiveGameManager extends EventEmitter<ActiveGameManagerEvents> {
       logCrashEvidence(ranForMs).catch(err => {
         log.warning(`Error checking for a crash dump: ${getErrorStack(err)}`)
       })
+      logGpuResets().catch(swallowNonBuiltins)
     }
 
     if (shouldRelaunchAfterExit(exitCode, game.launchAttempt, game.status?.state)) {
@@ -1303,13 +1359,19 @@ export class ActiveGameManager extends EventEmitter<ActiveGameManagerEvents> {
     game.launchAttempt = attempt
     game.processConfigured = false
     game.processConnected = false
+    game.lostGraphicsDevice = false
     game.networkStatus = undefined
     game.promise = Promise.resolve(game.promise).then(() => {
       if (this.gameFor(game.id) !== game) {
         log.verbose(`Not launching game ${game.id} again, as it was quit or replaced meanwhile`)
         return undefined
       }
-      return this.launchGameProcess(game.id, attempt)
+      return this.launchGameProcess(
+        game.id,
+        game.config!,
+        attempt,
+        game.battleNetFailure !== undefined,
+      )
     })
   }
 
@@ -1372,11 +1434,21 @@ async function applyDevGameEnv() {
 async function doLaunch(
   gameId: string,
   attempt: number,
-  serverPort: number,
+  skipBattleNet: boolean,
+  serverPort: number | undefined,
   localSettings: LocalSettingsManager,
   scrSettings: ScrSettingsManager,
+  seatless: boolean,
   waitForRunningGamesToExit: () => Promise<void>,
 ) {
+  if (serverPort === undefined) {
+    // A game launched without a port would retry a connection to nothing until it gave up, which
+    // the server counts as the player failing to load.
+    throw new GameLaunchError(
+      'gameConnection',
+      'The game server is not listening, so the game has nothing to connect to',
+    )
+  }
   const settings = await localSettings.get()
   const injectPath = settings.launch32Bit ? injectPath32 : injectPath64
   try {
@@ -1406,7 +1478,7 @@ async function doLaunch(
   }
 
   // Ensure that our local settings file is up-to-date with the current settings
-  await scrSettings.writeGameSettingsFile(startsInSd(settings))
+  await scrSettings.writeGameSettingsFile(startsInSd(settings, { seatless }))
 
   const userDataPath = app.getPath('userData')
   try {
@@ -1442,7 +1514,13 @@ async function doLaunch(
   // `-uid s1` makes SC:R sign in online with the launch token Battle.net leaves in the registry.
   // That token is single-use and lasts only seconds, so this runs after every slow launch step.
   let battleNetFailure: BattleNetLaunchFailure | undefined
-  if (settings.launchThroughBattleNet) {
+  const throughBattleNet = settings.launchThroughBattleNet && !skipBattleNet
+  if (settings.launchThroughBattleNet && skipBattleNet) {
+    log.verbose(
+      `Launching game ${gameId} without asking Battle.net, which didn't launch its last attempt`,
+    )
+  }
+  if (throughBattleNet) {
     // Battle.net only launches StarCraft while no copy of it is running. Games that have been told
     // to quit get a moment to do it on their own, which also gets their exits recorded for the
     // wait Battle.net needs to notice them. Whatever still runs after that is closed as part of
@@ -1450,7 +1528,7 @@ async function doLaunch(
     await waitForRunningGamesToExit()
     battleNetFailure = await prepareBattleNetLaunch(gameDirectory, settings.battleNetPath)
   }
-  const battleNetTokenArg = settings.launchThroughBattleNet && !battleNetFailure ? '-uid s1' : ''
+  const battleNetTokenArg = throughBattleNet && !battleNetFailure ? '-uid s1' : ''
   // NOTE(tec27): SC:R uses -launch as an argument to skip bnet launcher.
   const args =
     `"${appPath}" ${gameId} ${serverPort} "${userDataPath}" ` +

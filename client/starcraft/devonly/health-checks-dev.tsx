@@ -6,7 +6,13 @@ import { CheckBox } from '../../material/check-box'
 import { CenteredContentContainer } from '../../styles/centered-container'
 import { TitleMedium } from '../../styles/typography'
 import { GameVerificationFailedDialog } from '../game-verification-failed-dialog'
-import { shieldBatteryFilesState, starcraftPathValid, starcraftVersionValid } from '../health-state'
+import { GraphicsDeviceLostDialog } from '../graphics-device-lost-dialog'
+import {
+  gameConnectionAvailable,
+  shieldBatteryFilesState,
+  starcraftPathValid,
+  starcraftVersionValid,
+} from '../health-state'
 import { ShieldBatteryHealthDialog } from '../shieldbattery-health'
 import { StarcraftHealthCheckupDialog } from '../starcraft-health'
 
@@ -26,6 +32,7 @@ export function HealthChecksDev() {
         <StarcraftContent />
         <ShieldBatteryContent />
         <VerificationContent />
+        <GraphicsDeviceLostContent />
       </Root>
     </Provider>
   )
@@ -71,6 +78,7 @@ function StarcraftContent() {
 
 function ShieldBatteryContent() {
   const [files, setFiles] = useAtom(shieldBatteryFilesState)
+  const [connectionAvailable, setConnectionAvailable] = useAtom(gameConnectionAvailable)
   const [shown, setShown] = useState(false)
 
   return (
@@ -85,6 +93,11 @@ function ShieldBatteryContent() {
         label='shieldbattery.dll'
         checked={files.main}
         onChange={e => setFiles({ ...files, main: e.target.checked })}
+      />
+      <CheckBox
+        label='Game connection available'
+        checked={connectionAvailable}
+        onChange={e => setConnectionAvailable(e.target.checked)}
       />
       <FilledButton
         label='Show ShieldBattery Health Dialog'
@@ -127,6 +140,55 @@ function VerificationContent() {
       {shown && (
         <GameVerificationFailedDialog
           matchmaking={matchmaking}
+          onCancel={() => {
+            setShown(false)
+          }}
+          close={() => {
+            setShown(false)
+          }}
+        />
+      )}
+    </div>
+  )
+}
+
+function GraphicsDeviceLostContent() {
+  const [lowMemory, setLowMemory] = useState(false)
+  const [nvidiaGpu, setNvidiaGpu] = useState(true)
+  const [intelGpu, setIntelGpu] = useState(true)
+  const [shown, setShown] = useState(false)
+
+  return (
+    <div>
+      <TitleMedium>Graphics device</TitleMedium>
+      <CheckBox
+        label='Low memory'
+        checked={lowMemory}
+        onChange={e => setLowMemory(e.target.checked)}
+      />
+      <CheckBox
+        label='NVIDIA GPU'
+        checked={nvidiaGpu}
+        onChange={e => setNvidiaGpu(e.target.checked)}
+      />
+      <CheckBox
+        label='Intel GPU'
+        checked={intelGpu}
+        onChange={e => setIntelGpu(e.target.checked)}
+      />
+      <FilledButton
+        label='Show Graphics Device Lost Dialog'
+        onClick={() => {
+          setShown(true)
+        }}
+      />
+      {shown && (
+        <GraphicsDeviceLostDialog
+          lowMemory={lowMemory}
+          gpus={[
+            ...(nvidiaGpu ? ['NVIDIA GeForce RTX 3050 Laptop GPU'] : []),
+            ...(intelGpu ? ['Intel(R) Iris(R) Xe Graphics'] : []),
+          ]}
           onCancel={() => {
             setShown(false)
           }}

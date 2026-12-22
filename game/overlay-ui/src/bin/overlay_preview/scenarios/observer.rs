@@ -22,12 +22,12 @@ use overlay_ui::observer::{
     EconomyPlayerView, EconomyView, FightDegree, GraphGap, GraphGrouping, GraphLineView,
     GraphSeries, GraphsView, MapControlSideView, MapControlView, MatchupForm, MatchupPlayerView,
     MatchupView, MilitaryPlayerView, MilitaryView, ObserverView, OnScreenPlayerView,
-    OnScreenUnitView, OnScreenView, ProductionIcon, ProductionItemView, ProductionPlayerView,
-    ProductionProgressView, ProductionView, RaceView, ResourcesLeftView, SelectedUnitView,
-    SelectionView, Significance, StatusColor, SubjectProgress, TeamCardPlayerView,
-    TeamCardTotalsView, TeamCardView, TeamCardsView, TimelineEventKind, TimelineEventView,
-    TimelineView, UnitResearchView, UnitStatusView, UnitUpgradeView, UpgradeEffect,
-    WeaponDamageView, advantage, team_name,
+    OnScreenUnitView, OnScreenView, PerspectiveChoice, PerspectiveView, ProductionIcon,
+    ProductionItemView, ProductionPlayerView, ProductionProgressView, ProductionView, RaceView,
+    ResourcesLeftView, SelectedUnitView, SelectionView, Significance, StatusColor, SubjectProgress,
+    TeamCardPlayerView, TeamCardTotalsView, TeamCardView, TeamCardsView, TimelineEventKind,
+    TimelineEventView, TimelineView, UnitResearchView, UnitStatusView, UnitUpgradeView,
+    UpgradeEffect, WeaponDamageView, advantage, team_name,
 };
 use overlay_ui::shell::PanelPrefs;
 use serde::{Deserialize, Serialize};
@@ -120,6 +120,10 @@ const PROTOSS_DEFENSE: u16 = 0xa2;
 /// The egg a larva turns into while it morphs, for the selection that is a unit on its way to
 /// being another.
 const ZERG_EGG: u16 = 0x24;
+
+/// A lurker egg, and the lurker it hatches into.
+const ZERG_LURKER_EGG: u16 = 0x61;
+const ZERG_LURKER: u16 = 0x67;
 
 /// A mineral field, for the selection that is a resource.
 const MINERAL_FIELD: u16 = 0xb0;
@@ -278,6 +282,10 @@ pub struct Knobs {
     /// has one slot of what it is turning into and its carapace under that. Takes the selection
     /// over from the count.
     pub selection_morphing: bool,
+    /// Whether what is selected is a group of eggs hatching into different units among units that
+    /// are not morphing, which is the grid whose tiles say what each egg is turning into. Takes the
+    /// selection over from the count.
+    pub selection_eggs: bool,
     /// Whether what is selected is an archon its templar are still merging into, which is the
     /// reading that has the unit's progress as its own under a label saying it is being summoned.
     /// Takes the selection over from the count.
@@ -307,6 +315,93 @@ pub struct Knobs {
     /// Whether the list of players under the minimap's vision button starts open, which is a state
     /// an offline render has no click to reach.
     pub vision_picker: bool,
+    /// Whether the host has its players' perspectives recorded for the game, and how the fake game
+    /// starts out showing them.
+    pub perspective: PerspectiveKnob,
+    /// Whether the menu of perspectives the minimap frame's dropdown opens starts open, for the same
+    /// reason the vision list's knob is there.
+    pub perspective_picker: bool,
+}
+
+/// How the fake game starts out with its players' perspectives, which is each state the minimap
+/// frame's perspective row is drawn in.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
+pub enum PerspectiveKnob {
+    /// None recorded: the frame has no perspective row at all.
+    #[default]
+    Unrecorded,
+    /// Every player's recorded, and nobody's shown.
+    Recorded,
+    /// The first player's shown, with their camera followed.
+    Shown,
+    /// The first player's shown, with their camera followed and their selection and clicks not
+    /// shown, which has one toggle on and one off.
+    CameraOnly,
+    /// The first player's shown, and the camera taken from theirs by the watcher, part of the way
+    /// through the wait before it follows them again.
+    Returning,
+}
+
+impl PerspectiveKnob {
+    const ALL: [PerspectiveKnob; 5] = [
+        PerspectiveKnob::Unrecorded,
+        PerspectiveKnob::Recorded,
+        PerspectiveKnob::Shown,
+        PerspectiveKnob::CameraOnly,
+        PerspectiveKnob::Returning,
+    ];
+
+    fn label(self) -> &'static str {
+        match self {
+            PerspectiveKnob::Unrecorded => "unrecorded",
+            PerspectiveKnob::Recorded => "none shown",
+            PerspectiveKnob::Shown => "shown",
+            PerspectiveKnob::CameraOnly => "camera only",
+            PerspectiveKnob::Returning => "camera returning",
+        }
+    }
+
+    /// What a render of this state is filed under.
+    fn slug(self) -> &'static str {
+        match self {
+            PerspectiveKnob::Unrecorded => "unrecorded",
+            PerspectiveKnob::Recorded => "recorded",
+            PerspectiveKnob::Shown => "shown",
+            PerspectiveKnob::CameraOnly => "camera-only",
+            PerspectiveKnob::Returning => "returning",
+        }
+    }
+}
+
+/// How much of the wait before a followed camera comes back is left in the state that has the
+/// watcher holding it: most of it, so the bar standing for it reads as one that has started to
+/// drain rather than as an empty or a full one.
+const CAMERA_RETURNS_SHARE: f32 = 0.6;
+
+/// The fake game's answer to the perspective controls.
+#[derive(Clone, Copy)]
+pub struct PerspectiveState {
+    /// Which player's perspective is shown, by slot.
+    shown: Option<usize>,
+    camera: bool,
+    actions: bool,
+    /// Whether the watcher has taken the camera away from the shown player's.
+    overridden: bool,
+}
+
+impl PerspectiveState {
+    fn from_knob(knob: PerspectiveKnob) -> PerspectiveState {
+        let shown = matches!(
+            knob,
+            PerspectiveKnob::Shown | PerspectiveKnob::CameraOnly | PerspectiveKnob::Returning
+        );
+        PerspectiveState {
+            shown: shown.then_some(0),
+            camera: true,
+            actions: knob != PerspectiveKnob::CameraOnly,
+            overridden: knob == PerspectiveKnob::Returning,
+        }
+    }
 }
 
 impl Default for Knobs {
@@ -339,6 +434,7 @@ impl Default for Knobs {
             selection_cargo: false,
             selection_constructing: false,
             selection_morphing: false,
+            selection_eggs: false,
             selection_summoning: false,
             selection_fighters: false,
             selection_defense: false,
@@ -347,6 +443,8 @@ impl Default for Knobs {
             selection_spells: false,
             map_control: true,
             vision_picker: false,
+            perspective: PerspectiveKnob::default(),
+            perspective_picker: false,
         }
     }
 }
@@ -421,6 +519,13 @@ pub struct State {
     /// Whether the list of players under the minimap's vision button has been opened for a preset
     /// that asks for it. Once, so a watcher in the live preview can close it again.
     pub vision_picker_opened: bool,
+    /// The perspective the fake game shows, and the knob it was last started out from: moving the
+    /// knob starts it out again, and the panels' asks move it in between.
+    perspective: PerspectiveState,
+    perspective_knob: Option<PerspectiveKnob>,
+    /// Whether the menu of perspectives has been opened for a preset that asks for it, once, as
+    /// the vision list is.
+    pub perspective_picker_opened: bool,
 }
 
 impl State {
@@ -430,7 +535,52 @@ impl State {
             show_entire_map: false,
             last_selection: None,
             vision_picker_opened: false,
+            perspective: PerspectiveState::from_knob(PerspectiveKnob::default()),
+            perspective_knob: None,
+            perspective_picker_opened: false,
         }
+    }
+
+    /// Starts the perspective out the way `knob` asks, if it asks for something else than it last
+    /// did.
+    pub fn sync_perspective(&mut self, knob: PerspectiveKnob) {
+        if self.perspective_knob != Some(knob) {
+            self.perspective_knob = Some(knob);
+            self.perspective = PerspectiveState::from_knob(knob);
+        }
+    }
+
+    /// Shows the perspective at `index`, or none, as the game does when asked.
+    pub fn show_perspective(&mut self, index: Option<u8>) {
+        self.perspective.shown = index.map(usize::from);
+        self.perspective.overridden = false;
+    }
+
+    /// Answers the perspective key the way the game does: a camera the watcher took is given back
+    /// first, and otherwise the key steps to the next of `count` perspectives, or the previous one,
+    /// by way of none.
+    pub fn cycle_perspective(&mut self, forward: bool, count: usize) {
+        if self.perspective.overridden {
+            self.perspective.overridden = false;
+            return;
+        }
+        // Nobody shown sits after the last perspective and before the first.
+        let current = self.perspective.shown.unwrap_or(count);
+        let next = if forward {
+            (current + 1) % (count + 1)
+        } else {
+            (current + count) % (count + 1)
+        };
+        self.perspective.shown = (next < count).then_some(next);
+    }
+
+    pub fn set_perspective_camera(&mut self, follow: bool) {
+        self.perspective.camera = follow;
+        self.perspective.overridden &= follow;
+    }
+
+    pub fn set_perspective_actions(&mut self, show: bool) {
+        self.perspective.actions = show;
     }
 
     /// Answers a vision toggle the way the game does, by changing what the watcher is shown.
@@ -504,7 +654,35 @@ pub fn build_view(
         selection: selection(knobs, t),
         map_control: knobs.map_control.then(|| map_control(t)),
         on_screen: on_screen(knobs, state, t),
+        perspective: perspective(knobs, state),
     }
+}
+
+/// Every player's perspective, where the knobs have them recorded for the game.
+fn perspective(knobs: &Knobs, state: &State) -> Option<PerspectiveView> {
+    if knobs.perspective == PerspectiveKnob::Unrecorded {
+        return None;
+    }
+    let players = knobs.player_count();
+    let PerspectiveState {
+        shown,
+        camera,
+        actions,
+        overridden,
+    } = state.perspective;
+    let shown = shown.filter(|&index| index < players);
+    Some(PerspectiveView {
+        choices: (0..players)
+            .map(|index| PerspectiveChoice {
+                name: player_name(knobs, index),
+                color: overlay_ui::kit::theme::player_color(index),
+            })
+            .collect(),
+        shown,
+        camera,
+        actions,
+        camera_returns: (overridden && camera && shown.is_some()).then_some(CAMERA_RETURNS_SHARE),
+    })
 }
 
 /// The status line the game DLL reads out of the English stat_txt for a unit with a parasite on it,
@@ -1139,6 +1317,11 @@ fn selection(knobs: &Knobs, t: f64) -> SelectionView {
             units: vec![morphing_egg(knobs, owner, t)],
         };
     }
+    if knobs.selection_eggs {
+        return SelectionView {
+            units: hatching_group(knobs, owner, t),
+        };
+    }
     if knobs.selection_summoning {
         return SelectionView {
             units: vec![summoning_archon(knobs, owner, t)],
@@ -1612,6 +1795,62 @@ fn morphing_egg(knobs: &Knobs, owner: usize, t: f64) -> SelectedUnitView {
     }
 }
 
+/// What each unit of the group of eggs is, and what it is turning into where it is morphing.
+const HATCHING_GROUP: [(u16, Option<u16>); 10] = [
+    (ZERG_EGG, Some(37)),
+    (ZERG_EGG, Some(37)),
+    (ZERG_EGG, Some(37)),
+    (ZERG_EGG, Some(38)),
+    (ZERG_LURKER_EGG, Some(ZERG_LURKER)),
+    (37, None),
+    (37, None),
+    (38, None),
+    // A carrier building an interceptor has something on the way but is not morphing, so it
+    // carries no badge.
+    (PROTOSS_CARRIER, Some(PROTOSS_INTERCEPTOR)),
+    (ZERG_EGG, Some(43)),
+];
+
+/// A selection of eggs of the first player's turning into different units, among units of theirs
+/// that are not morphing and a carrier that is building something else.
+fn hatching_group(knobs: &Knobs, owner: usize, t: f64) -> Vec<SelectedUnitView> {
+    HATCHING_GROUP
+        .iter()
+        .enumerate()
+        .map(|(index, &(id, target))| {
+            let carrier = id == PROTOSS_CARRIER;
+            SelectedUnitView {
+                icon: unit_icon(id),
+                name: unit_name(id),
+                owner_color: overlay_ui::kit::theme::player_color(owner),
+                owner_name: player_name(knobs, owner),
+                owner: Some(owner as u8),
+                hit_points: Some((wave(index as f64 * 1.3, t, 0.05, 200.0).max(1), 200)),
+                shields: carrier.then_some((150, 150)),
+                energy: None,
+                kills: (target.is_none() || carrier).then_some(index as u32),
+                status: None,
+                hallucination: false,
+                parasited: false,
+                blind: false,
+                building: false,
+                resources: None,
+                stacked: None,
+                production: target.map(|target| ProductionProgressView {
+                    icon: unit_icon(target),
+                    name: unit_name(target),
+                    progress: fraction(t * 0.07 + index as f64 * 0.13),
+                    queue: carrier.then(Vec::new),
+                    subject: None,
+                }),
+                cargo: Vec::new(),
+                research: Vec::new(),
+                upgrades: Vec::new(),
+            }
+        })
+        .collect()
+}
+
 /// A building of the first player's that defends with guns of its own, idle: for a race with
 /// shields, the reading with every chip a building can have.
 fn defense_building(knobs: &Knobs, owner: usize, t: f64) -> SelectedUnitView {
@@ -1710,8 +1949,8 @@ fn loaded_transport(knobs: &Knobs, owner: usize, t: f64) -> SelectedUnitView {
         hit_points: Some((full_health - wave(0.0, t, 0.06, 60.0), full_health)),
         shields: has_shields(race).then(|| (wave(2.0, t, 0.05, 80.0), 80)),
         energy: None,
-        // A transport kills nothing itself; its passengers keep their kills.
-        kills: None,
+        // A transport kills nothing itself, and reads out what its passengers have killed.
+        kills: Some((0..CARGO_UNITS).map(carried_kills).sum()),
         status: status_line(knobs),
         hallucination: false,
         parasited: false,
@@ -1736,7 +1975,7 @@ fn loaded_transport(knobs: &Knobs, owner: usize, t: f64) -> SelectedUnitView {
                         hit_points: Some(((full_health as f32 * left) as u32, full_health)),
                         shields: shielded.then(|| ((60.0 * (1.0 - left)) as u32, 60)),
                         energy: None,
-                        kills: Some(0),
+                        kills: Some(carried_kills(slot)),
                         status: None,
                         hallucination: spells(knobs, slot).hallucination,
                         parasited: spells(knobs, slot).parasited,
@@ -1756,6 +1995,11 @@ fn loaded_transport(knobs: &Knobs, owner: usize, t: f64) -> SelectedUnitView {
         research: Vec::new(),
         upgrades,
     }
+}
+
+/// What the unit in `slot` of [`loaded_transport`] has killed.
+fn carried_kills(slot: usize) -> u32 {
+    [3, 0, 5][slot]
 }
 
 /// What a player of this race carries their army around in.
@@ -1934,6 +2178,8 @@ pub enum Showcase {
     Constructing,
     /// An egg part way through its morph.
     Morphing,
+    /// A group of eggs hatching into different units, among units that are not morphing.
+    Hatching,
     /// An archon its templar are still merging into.
     Summoning,
     /// A carrier building interceptors in its hangar.
@@ -1950,13 +2196,39 @@ pub enum Showcase {
     /// The single unit the knobs default to, with the list of players under the minimap's vision
     /// button open.
     VisionPicker,
+    /// The single unit the knobs default to, in a game with its players' perspectives recorded,
+    /// started out as `knob` asks, with `list` open over the minimap's frame, and the players given
+    /// the longest names the game allows where `long_names`.
+    Perspective {
+        knob: PerspectiveKnob,
+        list: OpenList,
+        long_names: bool,
+    },
+}
+
+/// Which of the lists hanging over the minimap's frame a preset opens.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum OpenList {
+    None,
+    Vision,
+    Perspectives,
+}
+
+impl OpenList {
+    /// What a render with this list open is filed under, after the rest of its name.
+    fn suffix(self) -> &'static str {
+        match self {
+            OpenList::None => "",
+            OpenList::Vision => "-vision-picker",
+            OpenList::Perspectives => "-menu",
+        }
+    }
 }
 
 /// Where a preset rests the pointer, for the readings the overlay only gives while it is hovered.
 ///
 /// An offline render has no pointer of its own, so a screen whose whole point is what the pointer
-/// is over has to say where it is. The points are the design's own 1920x1080 ones, which is the
-/// space every render size is laid out in.
+/// is over has to say where it is.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Hover {
     /// Nowhere: every screen that is only being read.
@@ -1973,6 +2245,12 @@ pub enum Hover {
     JumpChip,
     /// Over the minimap header's vision button, whose card names the key that opens its list.
     MinimapVision,
+    /// Over the minimap frame's perspective row, in a game with perspectives recorded, whose
+    /// card names the key that steps through them.
+    MinimapPerspective,
+    /// Over the camera toggle on the minimap frame's perspective row, with a perspective shown,
+    /// whose card names it.
+    PerspectiveCamera,
     /// Over the weapon upgrade of the unit the selection panel reads out, which names it, its
     /// level and the damage it comes to.
     UpgradeChip,
@@ -2023,6 +2301,20 @@ impl Hover {
                 24.0,
                 14.0,
             )),
+            // On the perspective row's dropdown, along the frame's top.
+            Hover::MinimapPerspective => Some(on(
+                egui::Id::new("sb_minimap_frame"),
+                egui::Align2::LEFT_TOP,
+                110.0,
+                14.0,
+            )),
+            // The first of the two toggles at the row's right end, inside the frame's edge.
+            Hover::PerspectiveCamera => Some(on(
+                egui::Id::new("sb_minimap_frame"),
+                egui::Align2::RIGHT_TOP,
+                -48.0,
+                16.0,
+            )),
             // The lone unit's weapon upgrade: the third chip, after its armor and its shields.
             Hover::UpgradeChip => Some(on(
                 egui::Id::new("sb_selection_panel"),
@@ -2043,6 +2335,8 @@ impl Hover {
             Hover::TrackMarker => "marker-hover",
             Hover::JumpChip => "jump-chip-hover",
             Hover::MinimapVision => "minimap-vision-hover",
+            Hover::MinimapPerspective => "minimap-perspective-hover",
+            Hover::PerspectiveCamera => "perspective-camera-hover",
             Hover::UpgradeChip => "upgrade-hover",
         }
     }
@@ -2107,7 +2401,39 @@ impl Preset {
         }
     }
 
-    pub const ALL: [Preset; 40] = [
+    /// A team game with its players' perspectives recorded, started out as `knob` asks, with `list`
+    /// open.
+    pub const fn perspective(knob: PerspectiveKnob, list: OpenList, long_names: bool) -> Preset {
+        Preset {
+            players: 4,
+            team_size: 2,
+            panels: Screen::Analyst,
+            showcase: Showcase::Perspective {
+                knob,
+                list,
+                long_names,
+            },
+            hover: Hover::None,
+        }
+    }
+
+    /// A duel watched live with its players' perspectives recorded and one of them shown, which
+    /// offers them as a replay does.
+    const fn live_perspective() -> Preset {
+        Preset {
+            players: 2,
+            team_size: 1,
+            panels: Screen::Live,
+            showcase: Showcase::Perspective {
+                knob: PerspectiveKnob::Shown,
+                list: OpenList::None,
+                long_names: false,
+            },
+            hover: Hover::None,
+        }
+    }
+
+    pub const ALL: [Preset; 52] = [
         Preset::game(2, 1, Screen::Minimal),
         Preset::game(2, 1, Screen::Standard),
         Preset::game(2, 1, Screen::Analyst),
@@ -2144,6 +2470,7 @@ impl Preset {
         Preset::selection_showcase(Showcase::Loaded),
         Preset::selection_showcase(Showcase::Constructing),
         Preset::selection_showcase(Showcase::Morphing),
+        Preset::selection_showcase(Showcase::Hatching),
         Preset::selection_showcase(Showcase::Summoning),
         Preset::selection_showcase(Showcase::Fighters),
         Preset::selection_showcase(Showcase::Defense),
@@ -2152,12 +2479,27 @@ impl Preset {
         Preset::selection_showcase(Showcase::Spells),
         // The vision list is shown over a team game, which is the one with a list worth reading.
         Preset::vision_picker(),
+        // The perspective row in each of its states, with its toggles both on, one on and one
+        // off, and disabled, the one whose name has to give way to the toggles beside it, its menu with a
+        // perspective shown and with none, the vision list hanging over the row too, and the row in
+        // a game watched live.
+        Preset::perspective(PerspectiveKnob::Recorded, OpenList::None, false),
+        Preset::perspective(PerspectiveKnob::Shown, OpenList::None, false),
+        Preset::perspective(PerspectiveKnob::CameraOnly, OpenList::None, false),
+        Preset::perspective(PerspectiveKnob::Returning, OpenList::None, false),
+        Preset::perspective(PerspectiveKnob::Returning, OpenList::None, true),
+        Preset::perspective(PerspectiveKnob::Shown, OpenList::Perspectives, false),
+        Preset::perspective(PerspectiveKnob::Recorded, OpenList::Perspectives, false),
+        Preset::perspective(PerspectiveKnob::Shown, OpenList::Vision, false),
+        Preset::live_perspective(),
         Preset::hover_showcase(Hover::Graphs),
         Preset::hover_showcase(Hover::DockMatchup),
         Preset::hover_showcase(Hover::TimelineRow),
         Preset::hover_showcase(Hover::TrackMarker),
         Preset::hover_showcase(Hover::JumpChip),
         Preset::hover_showcase(Hover::MinimapVision),
+        Preset::hover_showcase(Hover::MinimapPerspective),
+        Preset::hover_showcase(Hover::PerspectiveCamera),
         Preset::hover_showcase(Hover::UpgradeChip),
     ];
 
@@ -2168,6 +2510,7 @@ impl Preset {
             Showcase::Loaded => return "1v1-selection-cargo".to_string(),
             Showcase::Constructing => return "1v1-selection-constructing".to_string(),
             Showcase::Morphing => return "1v1-selection-morphing".to_string(),
+            Showcase::Hatching => return "1v1-selection-hatching".to_string(),
             Showcase::Summoning => return "1v1-selection-summoning".to_string(),
             Showcase::Fighters => return "1v1-selection-fighters".to_string(),
             Showcase::Defense => return "1v1-selection-defense".to_string(),
@@ -2175,6 +2518,24 @@ impl Preset {
             Showcase::Status => return "1v1-selection-status".to_string(),
             Showcase::Spells => return "1v1-selection-spells".to_string(),
             Showcase::VisionPicker => return format!("{}-vision-picker", self.shape()),
+            Showcase::Perspective {
+                knob,
+                list,
+                long_names,
+            } => {
+                return format!(
+                    "{}-perspective-{}{}{}{}",
+                    self.shape(),
+                    knob.slug(),
+                    if self.panels == Screen::Live {
+                        "-live"
+                    } else {
+                        ""
+                    },
+                    if long_names { "-long-names" } else { "" },
+                    list.suffix(),
+                );
+            }
             Showcase::Knobs => {}
         }
         if self.hover != Hover::None {
@@ -2226,12 +2587,17 @@ impl Preset {
             selection_cargo: self.showcase == Showcase::Loaded,
             selection_constructing: self.showcase == Showcase::Constructing,
             selection_morphing: self.showcase == Showcase::Morphing,
+            selection_eggs: self.showcase == Showcase::Hatching,
             selection_summoning: self.showcase == Showcase::Summoning,
             selection_fighters: self.showcase == Showcase::Fighters,
             selection_defense: self.showcase == Showcase::Defense,
             selection_resource: self.showcase == Showcase::Resource,
             selection_status: self.showcase == Showcase::Status,
-            long_names: self.showcase == Showcase::Status,
+            long_names: match self.showcase {
+                Showcase::Status => true,
+                Showcase::Perspective { long_names, .. } => long_names,
+                _ => false,
+            },
             selection_spells: self.showcase == Showcase::Spells,
             selection: if self.showcase == Showcase::Spells {
                 SelectionView::MAX_UNITS
@@ -2243,7 +2609,27 @@ impl Preset {
             } else {
                 1
             },
-            vision_picker: self.showcase == Showcase::VisionPicker,
+            vision_picker: matches!(
+                self.showcase,
+                Showcase::VisionPicker
+                    | Showcase::Perspective {
+                        list: OpenList::Vision,
+                        ..
+                    }
+            ),
+            perspective: match self.showcase {
+                Showcase::Perspective { knob, .. } => knob,
+                _ if self.hover == Hover::MinimapPerspective => PerspectiveKnob::Recorded,
+                _ if self.hover == Hover::PerspectiveCamera => PerspectiveKnob::Shown,
+                _ => PerspectiveKnob::Unrecorded,
+            },
+            perspective_picker: matches!(
+                self.showcase,
+                Showcase::Perspective {
+                    list: OpenList::Perspectives,
+                    ..
+                }
+            ),
             ..Knobs::default()
         };
         // The buildings with chips to read out are the Protoss ones, whose shields every one of
@@ -2354,6 +2740,13 @@ pub fn knobs_ui(k: &mut Knobs, state: &State, ui: &mut egui::Ui) -> bool {
         )
         .changed();
     changed |= ui
+        .checkbox(&mut k.selection_eggs, "selection is hatching")
+        .on_hover_text(
+            "Selects eggs turning into different units among units that are not morphing, which \
+             puts the unit each egg is becoming on its tile.",
+        )
+        .changed();
+    changed |= ui
         .checkbox(&mut k.selection_summoning, "selection is summoning")
         .on_hover_text(
             "Selects an archon its templar are still merging into, which reads its progress as its \
@@ -2400,6 +2793,25 @@ pub fn knobs_ui(k: &mut Knobs, state: &State, ui: &mut egui::Ui) -> bool {
         .on_hover_text(
             "Opens the list of players under the minimap's vision button when the scenario \
              starts, the state the button's click leaves it in.",
+        )
+        .changed();
+    ui.horizontal(|ui| {
+        ui.label("perspectives:").on_hover_text(
+            "Whether the host has the players' perspectives recorded, and how the fake \
+                 game starts out showing them. Moving this starts the game out again; the \
+                 minimap's perspective row and key move it in between.",
+        );
+        for option in PerspectiveKnob::ALL {
+            changed |= ui
+                .selectable_value(&mut k.perspective, option, option.label())
+                .changed();
+        }
+    });
+    changed |= ui
+        .checkbox(&mut k.perspective_picker, "perspective menu open")
+        .on_hover_text(
+            "Opens the menu of perspectives the minimap frame's dropdown opens when the \
+             scenario starts, in a game with them recorded.",
         )
         .changed();
     changed |= ui

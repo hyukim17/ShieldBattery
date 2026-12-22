@@ -229,7 +229,7 @@ impl GameReport {
     async fn replay(&self, ctx: &Context<'_>) -> Result<Option<GameReportReplay>> {
         // The replay lookup is batched via a DataLoader (like `game`); the signed-URL mint stays
         // per-row since it's local crypto, not a DB query.
-        let Some((replay_file_id, hash)) = ctx
+        let Some(replay) = ctx
             .data::<DataLoader<BestReplayLoader>>()?
             .load_one(self.game_id)
             .await?
@@ -237,20 +237,46 @@ impl GameReport {
             return Ok(None);
         };
 
-        let file_store = ctx.data::<FileStore>()?;
-        let url = file_store
-            .signed_url_with_disposition(
-                &format!("replays/{replay_file_id}.rep"),
-                &format!("shieldbattery-{}.rep", self.game_id),
-                REPLAY_URL_EXPIRY,
-            )
-            .await?;
+        let download_filename = format!("shieldbattery-{}.rep", self.game_id);
+        Ok(Some(
+            GameReportReplay::sign(ctx.data::<FileStore>()?, replay, &download_filename).await?,
+        ))
+    }
 
-        Ok(Some(GameReportReplay {
-            replay_file_id,
-            hash: hex_encode(&hash),
-            url,
-        }))
+    /// Every replay uploaded for this game, longest first, each with who uploaded it, so the admin
+    /// UI can build the game's chat transcript from one replay per side. Guarded directly (see
+    /// `replay`) so the signed URLs aren't reachable off the unguarded `report_game` mutation
+    /// response. Detail-view only (the list view doesn't select it), so no batching.
+    #[graphql(guard = RequiredPermission::ManageGameReports)]
+    async fn replays(&self, ctx: &Context<'_>) -> Result<Vec<GameReportReplay>> {
+        let replays = ctx
+            .data::<GameReportsRepo>()?
+            .load_replays(self.game_id)
+            .await?;
+        let file_store = ctx.data::<FileStore>()?;
+        let mut result = Vec::with_capacity(replays.len());
+        for replay in replays {
+            // Several players' replays of one game are offered together, so each download is named
+            // after its uploader to keep them apart.
+            let download_filename = format!(
+                "shieldbattery-{}-{}.rep",
+                self.game_id, replay.uploaded_by_user_id.0
+            );
+            result.push(GameReportReplay::sign(file_store, replay, &download_filename).await?);
+        }
+        Ok(result)
+    }
+
+    /// The chat sent during this game's matchmaking race draft, in the order it was sent. Empty if
+    /// the game had no draft. Guarded directly (see `replay`): draft chat only ever reached each
+    /// sender's own team, so a reporter must not be able to read the other team's off the
+    /// unguarded `report_game` mutation response. Detail-view only, so no batching.
+    #[graphql(guard = RequiredPermission::ManageGameReports)]
+    async fn draft_messages(&self, ctx: &Context<'_>) -> Result<Vec<GameReportDraftMessage>> {
+        ctx.data::<GameReportsRepo>()?
+            .load_draft_messages(self.game_id)
+            .await
+            .map_err(Into::into)
     }
 
     /// Credibility context for the reporter: how their past reports have resolved. Derived stats,
@@ -299,6 +325,55 @@ pub struct GameReportReplay {
     pub hash: String,
     /// Signed URL for downloading the replay.
     pub url: String,
+    /// The player whose upload this replay is, per the game's `games_users` row (not the replay
+    /// file's own uploader, since identical files from several players are stored once).
+    pub uploaded_by_user_id: SbUserId,
+    /// The replay's length in game frames, from its header. Null if the header didn't have it.
+    pub frames: Option<i32>,
+}
+
+impl GameReportReplay {
+    /// Mints a signed download URL for `replay`, offered for download as `download_filename`.
+    async fn sign(
+        file_store: &FileStore,
+        replay: DbGameReplay,
+        download_filename: &str,
+    ) -> eyre::Result<Self> {
+        let url = file_store
+            .signed_url_with_disposition(
+                &format!("replays/{}.rep", replay.id),
+                download_filename,
+                REPLAY_URL_EXPIRY,
+            )
+            .await?;
+        Ok(Self {
+            replay_file_id: replay.id,
+            hash: hex_encode(&replay.hash),
+            url,
+            uploaded_by_user_id: replay.uploaded_by_user_id,
+            frames: replay.frames,
+        })
+    }
+}
+
+/// A replay file uploaded for a game, before its download URL is signed.
+#[derive(Clone)]
+pub struct DbGameReplay {
+    id: Uuid,
+    hash: Vec<u8>,
+    uploaded_by_user_id: SbUserId,
+    frames: Option<i32>,
+}
+
+/// A chat message sent during a matchmaking game's race draft. Draft chat only reaches the sender's
+/// own team.
+#[derive(SimpleObject)]
+pub struct GameReportDraftMessage {
+    /// Identifies the message: its game and its position in that game's draft.
+    pub id: String,
+    pub user_id: SbUserId,
+    pub sent_at: DateTime<Utc>,
+    pub text: String,
 }
 
 /// A count of how a user's reports (as reporter or as reported) have resolved.
@@ -329,6 +404,60 @@ pub struct GameReportFilter {
     pub include_resolved: Option<bool>,
     /// Restrict to reports filed against this user (the "reports against" moderation view).
     pub reported_user_id: Option<SbUserId>,
+    /// Restrict to reports filed by this user.
+    pub reporter_id: Option<SbUserId>,
+    /// Restrict to reports with this reason.
+    pub reason: Option<GameReportReason>,
+    /// Restrict to reports resolved with this resolution. Unresolved reports have no resolution,
+    /// so this returns only resolved reports whether or not `includeResolved` is set.
+    pub resolution: Option<GameReportResolution>,
+}
+
+/// The conditions `load_many` applies to the report list, before paging.
+#[derive(Copy, Clone, Debug, Default)]
+struct ReportListFilter {
+    include_resolved: bool,
+    reported_user_id: Option<SbUserId>,
+    reporter_id: Option<SbUserId>,
+    reason: Option<GameReportReason>,
+    resolution: Option<GameReportResolution>,
+}
+
+impl From<GameReportFilter> for ReportListFilter {
+    fn from(filter: GameReportFilter) -> Self {
+        Self {
+            include_resolved: filter.include_resolved.unwrap_or(false),
+            reported_user_id: filter.reported_user_id,
+            reporter_id: filter.reporter_id,
+            reason: filter.reason,
+            resolution: filter.resolution,
+        }
+    }
+}
+
+/// Appends the `AND ...` conditions for `filter` to a query whose WHERE clause is already open.
+/// Unresolved-only applies unless resolved reports are included or a resolution is requested (an
+/// unresolved report has no resolution, so a resolution filter already excludes them).
+fn push_filter_conditions(builder: &mut QueryBuilder<sqlx::Postgres>, filter: &ReportListFilter) {
+    if !filter.include_resolved && filter.resolution.is_none() {
+        builder.push(" AND resolved_at IS NULL");
+    }
+    if let Some(reported_user_id) = filter.reported_user_id {
+        builder.push(" AND reported_user_id = ");
+        builder.push_bind(reported_user_id.0);
+    }
+    if let Some(reporter_id) = filter.reporter_id {
+        builder.push(" AND reporter_id = ");
+        builder.push_bind(reporter_id.0);
+    }
+    if let Some(reason) = filter.reason {
+        builder.push(" AND reason = ");
+        builder.push_bind(reason.to_db());
+    }
+    if let Some(resolution) = filter.resolution {
+        builder.push(" AND resolution = ");
+        builder.push_bind(resolution.to_db());
+    }
 }
 
 /// Maximum length of the free-text details field in Unicode chars (not bytes — the client
@@ -348,8 +477,10 @@ impl GameReportsQuery {
         Ok(ctx.data::<GameReportsRepo>()?.load_one(id).await?)
     }
 
-    /// Lists game reports for moderation. Unresolved-only by default (newest first); pass
-    /// `includeResolved` to see everything, or `reportedUserId` to see reports against one player.
+    /// Lists game reports for moderation, newest first. Unresolved-only by default; pass
+    /// `includeResolved` to see everything. `reportedUserId`, `reporterId`, `reason` and
+    /// `resolution` narrow the list and combine with AND. A `resolution` filter returns only
+    /// resolved reports whether or not `includeResolved` is set.
     #[graphql(guard = RequiredPermission::ManageGameReports)]
     async fn game_reports(
         &self,
@@ -362,8 +493,7 @@ impl GameReportsQuery {
     ) -> Result<Connection<Uuid, GameReport>> {
         let repo = ctx.data::<GameReportsRepo>()?;
         let filter = filter.unwrap_or_default();
-        let include_resolved = filter.include_resolved.unwrap_or(false);
-        let reported_user_id = filter.reported_user_id;
+        let filter = ReportListFilter::from(filter);
 
         query(
             after,
@@ -377,8 +507,7 @@ impl GameReportsQuery {
 
                 let (has_prev_page, has_next_page, reports) = repo
                     .load_many(
-                        include_resolved,
-                        reported_user_id,
+                        &filter,
                         after,
                         before,
                         count,
@@ -903,6 +1032,56 @@ impl GameReportsRepo {
         rows.into_iter().map(Self::to_report).collect()
     }
 
+    /// Loads every replay uploaded for `game_id`, longest first, each with the player whose upload
+    /// it is.
+    async fn load_replays(&self, game_id: Uuid) -> eyre::Result<Vec<DbGameReplay>> {
+        let replays = sqlx::query_as!(
+            DbGameReplay,
+            r#"
+                SELECT rf.id AS "id!", rf.hash AS "hash!",
+                    gu.user_id AS "uploaded_by_user_id!: SbUserId",
+                    (rf.header->>'frames')::int AS frames
+                FROM replay_files rf
+                JOIN games_users gu ON gu.replay_file_id = rf.id
+                WHERE gu.game_id = $1
+                ORDER BY (rf.header->>'frames')::int DESC NULLS LAST
+            "#,
+            game_id,
+        )
+        .fetch_all(&self.db)
+        .await
+        .wrap_err("Failed to load the game's replays")?;
+        Ok(replays)
+    }
+
+    /// Loads the chat sent during `game_id`'s race draft, in the order it was sent.
+    async fn load_draft_messages(
+        &self,
+        game_id: Uuid,
+    ) -> eyre::Result<Vec<GameReportDraftMessage>> {
+        let rows = sqlx::query!(
+            r#"
+                SELECT seq, user_id AS "user_id: SbUserId", sent_at, text
+                FROM matchmaking_draft_messages
+                WHERE game_id = $1
+                ORDER BY seq
+            "#,
+            game_id,
+        )
+        .fetch_all(&self.db)
+        .await
+        .wrap_err("Failed to load the game's draft messages")?;
+        Ok(rows
+            .into_iter()
+            .map(|r| GameReportDraftMessage {
+                id: format!("draft-message:{game_id}:{}", r.seq),
+                user_id: r.user_id,
+                sent_at: r.sent_at,
+                text: r.text,
+            })
+            .collect())
+    }
+
     /// Ids of the still-pending sibling reports of `report_id` (same game + target, excluding
     /// itself), for the bulk-resolve action.
     async fn pending_sibling_ids(&self, report_id: Uuid) -> eyre::Result<Vec<Uuid>> {
@@ -927,8 +1106,7 @@ impl GameReportsRepo {
     /// re-orders it to match. Returns `(has_prev_page, has_next_page, reports)`.
     async fn load_many(
         &self,
-        include_resolved: bool,
-        reported_user_id: Option<SbUserId>,
+        filter: &ReportListFilter,
         after: Option<Uuid>,
         before: Option<Uuid>,
         count: usize,
@@ -944,13 +1122,7 @@ impl GameReportsRepo {
             "#,
         );
 
-        if !include_resolved {
-            builder.push(" AND resolved_at IS NULL");
-        }
-        if let Some(reported_user_id) = reported_user_id {
-            builder.push(" AND reported_user_id = ");
-            builder.push_bind(reported_user_id.0);
-        }
+        push_filter_conditions(&mut builder, filter);
         // Keyset cursors: "after" walks to older rows, "before" to newer ones. Compared as
         // (created_at, id) tuples so identical timestamps still page deterministically.
         if let Some(after) = after {
@@ -1017,7 +1189,7 @@ fn hex_encode(bytes: &[u8]) -> String {
 
 /// Batches the best-(longest-)replay lookup for the `replay` field across the reports in a
 /// request, keyed by game id, so a list of reports resolves it with one grouped query instead of
-/// one per row (per AGENTS.md's no-per-item-fan-out rule). Yields `(replay_file_id, hash)`.
+/// one per row (per AGENTS.md's no-per-item-fan-out rule).
 pub struct BestReplayLoader {
     db: PgPool,
 }
@@ -1029,14 +1201,16 @@ impl BestReplayLoader {
 }
 
 impl Loader<Uuid> for BestReplayLoader {
-    type Value = (Uuid, Vec<u8>);
+    type Value = DbGameReplay;
     type Error = async_graphql::Error;
 
     async fn load(&self, keys: &[Uuid]) -> Result<HashMap<Uuid, Self::Value>> {
         let rows = sqlx::query!(
             r#"
                 SELECT DISTINCT ON (gu.game_id)
-                    gu.game_id AS "game_id!", rf.id AS "id!", rf.hash AS "hash!"
+                    gu.game_id AS "game_id!", rf.id AS "id!", rf.hash AS "hash!",
+                    gu.user_id AS "uploaded_by_user_id!: SbUserId",
+                    (rf.header->>'frames')::int AS frames
                 FROM replay_files rf
                 JOIN games_users gu ON gu.replay_file_id = rf.id
                 WHERE gu.game_id = ANY($1)
@@ -1048,7 +1222,17 @@ impl Loader<Uuid> for BestReplayLoader {
         .await?;
         Ok(rows
             .into_iter()
-            .map(|r| (r.game_id, (r.id, r.hash)))
+            .map(|r| {
+                (
+                    r.game_id,
+                    DbGameReplay {
+                        id: r.id,
+                        hash: r.hash,
+                        uploaded_by_user_id: r.uploaded_by_user_id,
+                        frames: r.frames,
+                    },
+                )
+            })
             .collect())
     }
 }
@@ -1139,5 +1323,113 @@ impl Loader<SbUserId> for GameReportStatsLoader {
         }
 
         Ok(stats)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use sqlx::{Postgres, QueryBuilder};
+
+    use super::{GameReportReason, GameReportResolution, ReportListFilter, push_filter_conditions};
+    use crate::users::SbUserId;
+
+    fn conditions(filter: ReportListFilter) -> String {
+        let mut builder: QueryBuilder<Postgres> = QueryBuilder::new("WHERE true");
+        push_filter_conditions(&mut builder, &filter);
+        builder.sql().as_str().to_string()
+    }
+
+    #[test]
+    fn no_filter_is_unresolved_only() {
+        assert_eq!(
+            conditions(ReportListFilter::default()),
+            "WHERE true AND resolved_at IS NULL"
+        );
+    }
+
+    #[test]
+    fn include_resolved_drops_resolved_condition() {
+        let filter = ReportListFilter {
+            include_resolved: true,
+            ..Default::default()
+        };
+        assert_eq!(conditions(filter), "WHERE true");
+    }
+
+    #[test]
+    fn reported_user_alone() {
+        let filter = ReportListFilter {
+            reported_user_id: Some(SbUserId(5)),
+            ..Default::default()
+        };
+        assert_eq!(
+            conditions(filter),
+            "WHERE true AND resolved_at IS NULL AND reported_user_id = $1"
+        );
+    }
+
+    #[test]
+    fn reporter_alone() {
+        let filter = ReportListFilter {
+            reporter_id: Some(SbUserId(5)),
+            ..Default::default()
+        };
+        assert_eq!(
+            conditions(filter),
+            "WHERE true AND resolved_at IS NULL AND reporter_id = $1"
+        );
+    }
+
+    #[test]
+    fn reason_alone() {
+        let filter = ReportListFilter {
+            reason: Some(GameReportReason::Cheating),
+            ..Default::default()
+        };
+        assert_eq!(
+            conditions(filter),
+            "WHERE true AND resolved_at IS NULL AND reason = $1"
+        );
+    }
+
+    #[test]
+    fn resolution_alone_skips_unresolved_condition() {
+        let filter = ReportListFilter {
+            resolution: Some(GameReportResolution::Dismissed),
+            ..Default::default()
+        };
+        assert_eq!(conditions(filter), "WHERE true AND resolution = $1");
+    }
+
+    #[test]
+    fn all_filters_combine_in_order() {
+        let filter = ReportListFilter {
+            include_resolved: false,
+            reported_user_id: Some(SbUserId(1)),
+            reporter_id: Some(SbUserId(2)),
+            reason: Some(GameReportReason::Griefing),
+            resolution: Some(GameReportResolution::Abusive),
+        };
+        assert_eq!(
+            conditions(filter),
+            "WHERE true AND reported_user_id = $1 AND reporter_id = $2 AND reason = $3 \
+             AND resolution = $4"
+        );
+    }
+
+    #[test]
+    fn all_filters_with_include_resolved() {
+        let filter = ReportListFilter {
+            include_resolved: true,
+            reported_user_id: Some(SbUserId(1)),
+            reporter_id: Some(SbUserId(2)),
+            reason: Some(GameReportReason::Other),
+            resolution: Some(GameReportResolution::Duplicate),
+        };
+        assert_eq!(
+            conditions(filter),
+            "WHERE true AND reported_user_id = $1 AND reporter_id = $2 AND reason = $3 \
+             AND resolution = $4"
+        );
     }
 }

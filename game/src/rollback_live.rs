@@ -689,7 +689,7 @@ pub unsafe fn run_game_logic_step(
             confirmed: known_until.min(present),
             spacing,
         };
-        let camera_before = bw.rollback_screen_position();
+        let camera_before = bw.screen_position();
         let (ret, report) = tick::run_tick(bw, &mut snapshots, current, &plan, |step| {
             let ret = step_game_logic(bw, param, orig);
             // A step stalled waiting for turns leaves the simulation on the frame before, which
@@ -711,7 +711,10 @@ pub unsafe fn run_game_logic_step(
             if hash_reports::is_report_position(step.frame) {
                 let mut units = hash_reports::unit_buffer();
                 if let Some(probe) = bw.rollback_sync_probe(Some(&mut units)) {
-                    hash_reports::record(step.frame, probe, units);
+                    let mut bullets = hash_reports::bullet_buffer();
+                    crate::rollback::bullet_evidence::collect(bw, &mut bullets);
+                    debug_assert_eq!(bullets.len(), probe.hash.bullet_count as usize);
+                    hash_reports::record(step.frame, probe, units, bullets);
                 }
             }
             ret
@@ -719,7 +722,7 @@ pub unsafe fn run_game_logic_step(
         drop(snapshots);
         // Only the person watching moves the camera in a melee game, and never from inside a step,
         // so a tick that moves it has some camera state in what it restores or re-simulates.
-        let camera_after = bw.rollback_screen_position();
+        let camera_after = bw.screen_position();
         if camera_after != camera_before
             && CAMERA_MOVES_LOGGED.fetch_add(1, Ordering::Relaxed) < MAX_CAMERA_MOVES_LOGGED
         {

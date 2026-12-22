@@ -74,9 +74,10 @@ const BODY_MAX_HEIGHT: f32 = 700.0;
 /// against so the whole dialog fits the screen it is centered on.
 const CHROME_HEIGHT: f32 = 160.0;
 
-/// How much of the screen the dialog leaves above and below itself. Below 1080 lines the overlay
-/// stops scaling down and a point is a pixel, so a screen shorter than the design's is a screen
-/// with fewer points on it: the body gives room back rather than the chrome running off the edge.
+/// How much of the screen the dialog leaves above and below itself. Below
+/// [`crate::kit::pixels::REFERENCE_HEIGHT`] lines the overlay stops scaling down and a point is a
+/// pixel, so a shorter screen is a screen with fewer points on it: the body gives room back rather
+/// than the chrome running off the edge.
 const SCREEN_MARGIN: f32 = 40.0;
 
 /// Width the vertical scrollbar and its margins take out of the content column. Reserved whether or
@@ -278,13 +279,13 @@ fn draw_nav_row(ui: &mut Ui, section: OptionsSection, active: bool) -> bool {
         let key_room = widgets::kbd_size(ui, key).x + theme::SPACE_SM;
         let job = spec.job_truncated(&section.label(), size.x - NAV_LABEL_INSET * 2.0 - key_room);
         let galley = ui.ctx().fonts_mut(|fonts| fonts.layout_job(job));
-        ui.painter().galley(
+        text::paint(
+            ui.painter(),
             pos2(
                 rect.left() + NAV_LABEL_INSET,
                 rect.center().y - galley.size().y * 0.5,
             ),
             galley,
-            spec.color,
         );
         widgets::paint_button_kbd(ui, rect, key);
     }

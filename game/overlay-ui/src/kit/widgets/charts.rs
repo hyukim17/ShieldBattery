@@ -153,6 +153,10 @@ pub struct Series<'a> {
     /// is everywhere else: below zero the line is theirs, drawn in their color, and the hover card
     /// names them with the size of their lead.
     pub below: Option<(&'a str, Color32)>,
+    /// Whether the legend sets the series' name in its color as well as its swatch. A fixed color
+    /// the overlay picked reads as text; a player's color can be too dark to, so its name is left
+    /// in the label grey and the swatch alone carries the color.
+    pub name_in_color: bool,
 }
 
 impl Series<'_> {
@@ -308,13 +312,13 @@ fn draw_line_plot(
             ));
         }
         let galley = label_spec.galley(ui, &axis.label(value));
-        ui.painter().galley(
+        text::paint(
+            ui.painter(),
             pos2(
                 plot.left() - theme::SPACE_SM - galley.size().x,
                 y - galley.size().y * 0.5,
             ),
             galley,
-            theme::TEXT_DIM,
         );
     }
 
@@ -339,7 +343,7 @@ fn draw_line_plot(
             // A label wider than its stretch would read as belonging to the lines beside it.
             if galley.size().x + theme::SPACE_MD <= band.width() {
                 let at = band.center() - galley.size() * 0.5;
-                ui.painter().galley(at, galley, theme::TEXT_DIM);
+                text::paint(ui.painter(), at, galley);
             }
         }
     }
@@ -404,10 +408,10 @@ fn draw_line_plot(
         let galley = label_spec.galley(ui, &mmss(secs));
         let x = plot.left() + plot.width() * fraction;
         let x = crate::kit::clamp_layout(x, plot.left(), plot.right() - galley.size().x);
-        ui.painter().galley(
+        text::paint(
+            ui.painter(),
             pos2(x, plot.bottom() + theme::SPACE_XS),
             galley,
-            theme::TEXT_DIM,
         );
     }
 
@@ -423,13 +427,13 @@ fn draw_line_plot(
             ),
             color,
         );
-        ui.painter().galley(
+        text::paint(
+            ui.painter(),
             pos2(
                 left + LEGEND_SWATCH_WIDTH + theme::SPACE_XS,
                 middle - galley.size().y * 0.5,
             ),
             galley,
-            color,
         );
         legend_right = left - theme::SPACE_MD;
     }
@@ -585,10 +589,16 @@ fn hover_card(
                     false => theme::TEXT_SECONDARY,
                 };
                 let (label, swatch_color, swatch) = line.owner(*value);
+                // A name the legend sets in its series' color is set in it here too, and its value
+                // carries the emphasis alone.
+                let name_color = match line.name_in_color {
+                    true => swatch_color,
+                    false => color,
+                };
                 (
                     (swatch_color, swatch),
                     text::body(12.0, BodyWeight::Medium)
-                        .with_color(color)
+                        .with_color(name_color)
                         .galley(ui, label),
                     text::numeral(READING_SIZE)
                         .with_color(color)
@@ -609,8 +619,7 @@ fn hover_card(
 
         ui.spacing_mut().item_spacing = vec2(0.0, theme::SPACE_XS);
         let (rect, _) = ui.allocate_exact_size(vec2(width, header.size().y), Sense::hover());
-        let color = theme::TEXT_DIM;
-        ui.painter().galley(rect.left_top(), header, color);
+        text::paint(ui.painter(), rect.left_top(), header);
         for ((swatch_color, swatch), label, value) in laid {
             let height = label.size().y.max(value.size().y);
             let (rect, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
@@ -628,15 +637,11 @@ fn hover_card(
             }
             let left = rect.left() + SWATCH.x + theme::SPACE_SM;
             let middle = rect.center().y;
-            painter.galley(
-                pos2(left, middle - label.size().y * 0.5),
-                label,
-                theme::TEXT_SECONDARY,
-            );
-            painter.galley(
+            text::paint(painter, pos2(left, middle - label.size().y * 0.5), label);
+            text::paint(
+                painter,
                 pos2(rect.right() - value.size().x, middle - value.size().y * 0.5),
                 value,
-                theme::TEXT_SECONDARY,
             );
         }
         if let Some(hint) = click_hint {
@@ -669,18 +674,32 @@ fn legend_entries(ui: &Ui, series: &[Series<'_>]) -> Option<Vec<(Arc<Galley>, Co
     (!series.is_empty()).then(|| {
         legend_names(series)
             .into_iter()
-            .map(|(label, color, swatch)| (text::column_label().galley(ui, label), color, swatch))
+            .map(|(label, color, swatch, name_in_color)| {
+                let spec = text::column_label();
+                let spec = match name_in_color {
+                    true => spec.with_color(color),
+                    false => spec,
+                };
+                (spec.galley(ui, label), color, swatch)
+            })
             .collect()
     })
 }
 
-/// Who the legend names, in order, each with its color and swatch.
-fn legend_names<'a>(series: &'a [Series<'a>]) -> Vec<(&'a str, Color32, Swatch)> {
+/// Who the legend names, in order, each with its color and swatch, and whether its name is set in
+/// that color ([`Series::name_in_color`]).
+fn legend_names<'a>(series: &'a [Series<'a>]) -> Vec<(&'a str, Color32, Swatch, bool)> {
     series
         .iter()
-        .flat_map(|line| match line.below {
-            None => vec![line.owner(0.0)],
-            Some((label, color)) => vec![line.owner(0.0), (label, color, Swatch::Down)],
+        .flat_map(|line| {
+            let (label, color, swatch) = line.owner(0.0);
+            let above = (label, color, swatch, line.name_in_color);
+            match line.below {
+                None => vec![above],
+                Some((label, color)) => {
+                    vec![above, (label, color, Swatch::Down, line.name_in_color)]
+                }
+            }
         })
         .collect()
 }
@@ -1017,6 +1036,7 @@ mod tests {
                 values,
                 filled: false,
                 below: None,
+                name_in_color: false,
             }
         }
         assert_eq!(blank_spans(&[series(&early)], 5), vec![0..3]);
@@ -1140,6 +1160,7 @@ mod tests {
             values,
             filled: false,
             below: Some(("Sorrow", Color32::GREEN)),
+            name_in_color: false,
         }
     }
 
@@ -1162,8 +1183,8 @@ mod tests {
         assert_eq!(
             legend_names(&lines),
             vec![
-                ("Rhynso", Color32::RED, Swatch::Up),
-                ("Sorrow", Color32::GREEN, Swatch::Down),
+                ("Rhynso", Color32::RED, Swatch::Up, false),
+                ("Sorrow", Color32::GREEN, Swatch::Down, false),
             ]
         );
         let own = [Series {
@@ -1172,7 +1193,7 @@ mod tests {
         }];
         assert_eq!(
             legend_names(&own),
-            vec![("Rhynso", Color32::RED, Swatch::Bar)]
+            vec![("Rhynso", Color32::RED, Swatch::Bar, false)]
         );
     }
 

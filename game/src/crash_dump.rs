@@ -1083,13 +1083,20 @@ fn is_unfinished_import_table_crash(crash: &CrashFacts) -> bool {
 /// [`UNFINISHED_IMPORT_TABLE_EXIT_CODE`] for the app to launch the game again. The first launch
 /// does that without a dialog, so the player sees only the game starting a little later; a launch
 /// that is already the app's second attempt shows the dialog, as no other attempt follows it.
+///
+/// A crash of a game that is leaving because it lost its graphics device shows no dialog either:
+/// SC:R breaking without the device is expected, and the app explains the loss to the player.
 unsafe fn decide_crash_exit(exception: *mut EXCEPTION_POINTERS, failed_call: Option<FailedCall>) {
     unsafe {
         let code = exception_code(exception);
         let crash = CrashFacts::of(exception, failed_call);
         if !is_unfinished_import_table_crash(&crash) {
             CRASH_EXIT_CODE.store(code, Ordering::Relaxed);
-            CRASH_SHOWS_DIALOG.store(true, Ordering::Relaxed);
+            let device_lost = crate::graphics_device::is_lost();
+            CRASH_SHOWS_DIALOG.store(!device_lost, Ordering::Relaxed);
+            if device_lost {
+                breadcrumb!("Crashed after the graphics device was lost, not showing a dialog");
+            }
             return;
         }
         let attempt = crate::launch_attempt();
@@ -1276,6 +1283,7 @@ unsafe fn crash_dump_and_exit(exception: *mut EXCEPTION_POINTERS) -> ! {
             error!("Couldn't write dump: {e}");
             message = format!("{message}\nCouldn't write dump: {e}");
         }
+        crate::machine_info::log_memory("at the crash");
         finish_crash(&message);
     }
 }
@@ -1340,6 +1348,7 @@ unsafe fn dump_thread_main() {
             error!("Couldn't write dump: {e}");
             message = format!("{message}\nCouldn't write dump: {e}");
         }
+        crate::machine_info::log_memory("at the crash");
         finish_crash(&message);
     }
 }

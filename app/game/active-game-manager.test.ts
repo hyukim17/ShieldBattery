@@ -3,6 +3,7 @@ import { promises as fsPromises } from 'node:fs'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { GameLaunchConfig } from '../../common/games/game-launch-config'
+import { GameStatus } from '../../common/games/game-status'
 import { NetcodeV2ServerSetup } from '../../common/games/netcode-v2'
 import { InGameReportRequest } from '../../common/ipc'
 import { MapDownloadOutcome } from '../../common/maps'
@@ -10,6 +11,7 @@ import { makeSbUserId, SbUserId } from '../../common/users/sb-user-id'
 import { ActiveGameManager } from './active-game-manager'
 import { checkStarcraftPath } from './check-starcraft-path'
 import { UNFINISHED_IMPORT_TABLE_EXIT_CODE } from './crash-exit-code'
+import { logGpuResets } from './gpu-resets'
 
 const { verifyGame, electronApp } = vi.hoisted(() => ({
   verifyGame: vi.fn<() => Promise<void>>(),
@@ -45,6 +47,7 @@ vi.mock('../settings', () => ({
 }))
 vi.mock('./map-store', () => ({ MapStore: class {} }))
 vi.mock('../wine', () => ({ isRunningUnderWine: async () => false }))
+vi.mock('./gpu-resets', () => ({ logGpuResets: vi.fn(async () => {}) }))
 vi.mock('./windows-crash-events', () => ({ findRecentGameCrashEvents: async () => [] }))
 vi.mock('./check-starcraft-path', () => ({
   checkStarcraftPath: vi.fn(() => new Promise(() => {})),
@@ -65,6 +68,7 @@ function makeManagerWithSettings() {
     syncWithGameSettingsFile: vi.fn(async () => {}),
   }
   const manager = new ActiveGameManager({} as any, localSettings as any, scrSettings as any)
+  manager.setServerPort(1234)
   return { manager, localSettings, scrSettings }
 }
 
@@ -78,11 +82,13 @@ function makeConnectableManager(mapStore: object = {}): ActiveGameManager {
     get: async () => ({ starcraftPath: 'StarCraft' }),
   })
   const scrSettings = { get: async () => ({}), syncWithGameSettingsFile: vi.fn(async () => {}) }
-  return new ActiveGameManager(
+  const manager = new ActiveGameManager(
     { getPath: () => 'map.scx', ...mapStore } as any,
     localSettings as any,
     scrSettings as any,
   )
+  manager.setServerPort(1234)
+  return manager
 }
 
 function configFor(gameId: string): GameLaunchConfig {
@@ -116,11 +122,12 @@ describe('ActiveGameManager packaged launch checks', () => {
     vi.restoreAllMocks()
   })
 
-  function launch() {
+  function launch(serverPort: number | null = 1234) {
     const localSettings = Object.assign(new EventEmitter(), {
       get: async () => ({ starcraftPath: 'C:\\StarCraft', launch32Bit: false }),
     })
     const manager = new ActiveGameManager({} as any, localSettings as any, {} as any)
+    manager.setServerPort(serverPort ?? undefined)
     const statuses: Array<{ state: string; extra?: unknown }> = []
     manager.on('gameStatus', status => statuses.push(status))
     manager.setGameConfig(configFor('launch-check'))
@@ -160,6 +167,19 @@ describe('ActiveGameManager packaged launch checks', () => {
     )
     expect(manager.getStatus()).toBeNull()
     expect(checkStarcraftPath).toHaveBeenCalledOnce()
+  })
+
+  it('fails a launch immediately when the game server has no port', async () => {
+    const { manager, statuses } = launch(null)
+    expect(manager.isGameServerAvailable()).toBe(false)
+    await vi.waitFor(() =>
+      expect(statuses).toContainEqual(
+        expect.objectContaining({ state: 'error', launchErrorKind: 'gameConnection' }),
+      ),
+    )
+    expect(manager.getStatus()).toBeNull()
+    expect(checkStarcraftPath).not.toHaveBeenCalled()
+    expect(verifyGame).not.toHaveBeenCalled()
   })
 
   it('allows unpackaged DLLs even when electron-is-dev is false', async () => {
@@ -657,6 +677,44 @@ describe('ActiveGameManager watch-only games', () => {
         ])
       },
     )
+
+    it('explains a load that failed because the graphics device was lost', () => {
+      const lost: unknown[] = []
+      manager.on('graphicsDeviceLost', (gameId, info) => lost.push({ gameId, info }))
+      const statuses: unknown[] = []
+      manager.on('gameStatus', status => statuses.push(status))
+      const info = { lowMemory: false, gpus: ['GPU'] }
+      manager.setGameConfig(configFor('game-1'))
+
+      manager.handleGraphicsDeviceLost('some-other-game', info)
+      expect(lost).toEqual([])
+      manager.handleGraphicsDeviceLost('game-1', info)
+      manager.handleSetupProgress('game-1', { state: GameStatus.Error, extra: 'lost' })
+
+      expect(lost).toEqual([{ gameId: 'game-1', info }])
+      expect(statuses.at(-1)).toMatchObject({
+        id: 'game-1',
+        state: 'error',
+        launchErrorKind: 'graphicsDeviceLost',
+      })
+    })
+
+    it('logs GPU resets for a lost graphics device, even once the game is gone', () => {
+      vi.useFakeTimers()
+      try {
+        vi.mocked(logGpuResets).mockClear()
+        manager.setGameConfig(configFor('game-1'))
+        manager.handleGraphicsDeviceLost('game-1', { lowMemory: false, gpus: [] })
+        manager.setGameConfig({})
+        manager.handleGameExit('game-1', 0)
+        expect(logGpuResets).not.toHaveBeenCalled()
+
+        vi.advanceTimersByTime(10_000)
+        expect(logGpuResets).toHaveBeenCalledOnce()
+      } finally {
+        vi.useRealTimers()
+      }
+    })
 
     it.each([undefined, 'ReplayRejected'])(
       "never sends a replaced game's replay as the next game's (rejected with %s)",

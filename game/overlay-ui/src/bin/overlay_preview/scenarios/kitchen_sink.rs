@@ -331,6 +331,7 @@ fn plot_panel(ui: &mut Ui) {
                 values: &minerals,
                 filled: true,
                 below: None,
+                name_in_color: true,
             },
             Series {
                 label: "gas",
@@ -338,6 +339,7 @@ fn plot_panel(ui: &mut Ui) {
                 values: &gas,
                 filled: false,
                 below: None,
+                name_in_color: true,
             },
             Series {
                 label: "army",
@@ -345,6 +347,7 @@ fn plot_panel(ui: &mut Ui) {
                 values: &army,
                 filled: false,
                 below: None,
+                name_in_color: true,
             },
         ],
         vec2(ui.available_width(), 170.0),
@@ -529,10 +532,10 @@ fn sample_series(count: usize, frequency: f32, peak: f32) -> Vec<f32> {
 
 /// The scenario's knob section. Returns whether anything changed.
 ///
-/// `compact_ramp` is the emulated screen's own knob, passed through here because the kit is the one
-/// thing that has to be judged on both ramps, and scrolling back up to the screen section to flip
+/// `size_percent` is the emulated screen's own knob, passed through here because the kit is the one
+/// thing that has to be judged at every size, and scrolling back up to the screen section to change
 /// it loses the comparison.
-pub fn knobs_ui(knobs: &mut Knobs, compact_ramp: &mut bool, ui: &mut egui::Ui) -> bool {
+pub fn knobs_ui(knobs: &mut Knobs, size_percent: &mut u32, ui: &mut egui::Ui) -> bool {
     let mut changed = false;
     ui.horizontal_wrapped(|ui| {
         ui.label("Preset:");
@@ -553,9 +556,7 @@ pub fn knobs_ui(knobs: &mut Knobs, compact_ramp: &mut bool, ui: &mut egui::Ui) -
     changed |= ui
         .checkbox(&mut knobs.show_motion_panel, "animated panel present")
         .changed();
-    changed |= ui
-        .checkbox(compact_ramp, "compact ramp (scale / 1.25)")
-        .changed();
+    changed |= crate::size_percent_ui(ui, size_percent);
     changed
 }
 

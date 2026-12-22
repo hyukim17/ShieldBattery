@@ -123,6 +123,36 @@ export async function wasUserInGame(gameId: string, userId: SbUserId): Promise<b
 }
 
 /**
+ * Returns the subset of `userIds` that took part in a game, as a player or an observer (the same
+ * notion as `wasUserInGame`, for many users in one query).
+ */
+export async function findUsersInGame(
+  gameId: string,
+  userIds: ReadonlyArray<SbUserId>,
+): Promise<SbUserId[]> {
+  if (!userIds.length) {
+    return []
+  }
+
+  const { client, done } = await db()
+  try {
+    const result = await client.query<{ user_id: SbUserId }>(sql`
+      SELECT u.id AS user_id
+      FROM games g
+      CROSS JOIN unnest(${userIds}::int4[]) AS u(id)
+      WHERE g.id = ${gameId}
+        AND (
+          EXISTS (SELECT 1 FROM games_users gu WHERE gu.game_id = g.id AND gu.user_id = u.id)
+          OR g.config->'observers' @> jsonb_build_array(u.id)
+        )
+    `)
+    return result.rows.map(r => r.user_id)
+  } finally {
+    done()
+  }
+}
+
+/**
  * Returns whether a game exists, locking its row against deletion until the transaction ends so a
  * reference to it stored by the same transaction can't be invalidated before it commits.
  */
@@ -390,8 +420,11 @@ export async function setReviewRequested(gameId: string, requestedAt: Date): Pro
  *
  * @returns whether there was a pending request to dismiss
  */
-export async function dismissReviewRequest(gameId: string): Promise<boolean> {
-  const { client, done } = await db()
+export async function dismissReviewRequest(
+  gameId: string,
+  withClient?: DbClient,
+): Promise<boolean> {
+  const { client, done } = await db(withClient)
   try {
     const result = await client.query(sql`
       UPDATE games
@@ -1348,5 +1381,47 @@ export async function findKnownCompleteUnreconciledGames(
     return result.rows.map(row => row.id)
   } finally {
     done()
+  }
+}
+
+export interface ManualResolutionSummary {
+  gameId: string
+  resolvedBy?: SbUserId
+  resolvedAt: Date
+}
+
+/**
+ * Returns the games `userId` played that were manually resolved at or after `since` (when given)
+ * and before `before`, newest resolution first, along with how many there are in all (not just in
+ * the `limit` returned).
+ */
+export async function listManualResolutionsForPlayer(
+  { userId, since, before, limit }: { userId: SbUserId; since?: Date; before: Date; limit: number },
+  client: DbClient,
+): Promise<{ total: number; rows: ManualResolutionSummary[] }> {
+  const result = await client.query<{
+    id: string
+    manually_resolved_by: SbUserId | null
+    manually_resolved_at: Date
+    total: string
+  }>(sql`
+    SELECT g.id, g.manually_resolved_by, g.manually_resolved_at, count(*) OVER () AS total
+    FROM games g
+    WHERE g.manually_resolved_at IS NOT NULL
+      AND g.manually_resolved_at < ${before}
+      ${since !== undefined ? sql`AND g.manually_resolved_at >= ${since}` : sql``}
+      AND EXISTS (
+        SELECT 1 FROM games_users gu WHERE gu.game_id = g.id AND gu.user_id = ${userId}
+      )
+    ORDER BY g.manually_resolved_at DESC
+    LIMIT ${limit}
+  `)
+  return {
+    total: result.rows.length ? Number(result.rows[0].total) : 0,
+    rows: result.rows.map(row => ({
+      gameId: row.id,
+      resolvedBy: row.manually_resolved_by ?? undefined,
+      resolvedAt: row.manually_resolved_at,
+    })),
   }
 }

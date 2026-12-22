@@ -321,6 +321,7 @@ fn draw_panel(
             // plot with the color of whoever is ahead.
             filled: true,
             below: Some((&second.label, second.color)),
+            name_in_color: false,
         }],
         None => view
             .lines
@@ -334,6 +335,7 @@ fn draw_panel(
                 // color alone.
                 filled: false,
                 below: None,
+                name_in_color: false,
             })
             .collect(),
     };
@@ -358,7 +360,7 @@ fn draw_note(ui: &mut Ui, note: &str, size: egui::Vec2) {
         .with_color(theme::TEXT_DIM)
         .galley(ui, note);
     let at = Align2::CENTER_CENTER.align_size_within_rect(galley.size(), rect);
-    ui.painter().galley(at.min, galley, theme::TEXT_DIM);
+    text::paint(ui.painter(), at.min, galley);
 }
 
 /// Draws the row under the header: the measurements on the left, and what the lines stand for at

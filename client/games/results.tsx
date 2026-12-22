@@ -94,11 +94,13 @@ import {
   dismissGameReviewRequest,
   getGameDeepLink,
   navigateToGameResults,
+  recordReplayView,
   requestGameReview,
   subscribeToGame,
   unsubscribeFromGame,
   viewGame,
 } from './action-creators'
+import { getChatSides } from './chat-transcript'
 import { ChatTranscriptSection } from './chat-transcript-display'
 import { CommendIcon } from './commend-icon'
 import { commendBlockedText, GameFeedbackState, useGameRecordFeedback } from './game-feedback'
@@ -431,6 +433,7 @@ export function ConnectedGameResultsPage({
   const onWatchReplay = (fromSeconds?: number) => {
     if (!replayInfo || !IS_ELECTRON) return
 
+    recordReplayView(gameId, 'watch')
     setIsDownloadingReplay(true)
 
     dispatch(
@@ -767,6 +770,7 @@ export function ConnectedGameResultsPage({
             label={t('gameDetails.buttonDownloadReplay', 'Download replay')}
             iconStart='download'
             onClick={() => {
+              recordReplayView(gameId, 'download')
               const a = document.createElement('a')
               a.href = replayInfo.url
               a.target = '_blank'
@@ -1089,7 +1093,7 @@ function SummaryPage({
       {IS_ELECTRON && hasDebugPermission && debugInfo ? (
         <ChatTranscriptSection
           key={gameId}
-          config={game.config}
+          sides={getChatSides(game.config)}
           replays={debugInfo.replays ?? []}
           draftMessages={debugInfo.draftMessages ?? []}
           gameStartTime={game.startTime}
@@ -1795,6 +1799,14 @@ function DebugInfoDisplay({
                           {report.reportedResults
                             ? getGameDurationString(report.reportedResults.time)
                             : '—'}
+                          {report.endCause === 'graphicsDeviceLost' ? (
+                            <div>
+                              {t(
+                                'gameDetails.debugInfo.endCause.graphicsDeviceLost',
+                                'Lost graphics device',
+                              )}
+                            </div>
+                          ) : null}
                         </td>
                         <td>
                           {replay ? (

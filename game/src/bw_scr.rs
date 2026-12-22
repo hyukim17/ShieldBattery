@@ -71,12 +71,14 @@ mod bw_hash_table;
 mod bw_vector;
 mod chat;
 mod chat_history;
+mod client_sprite_pool;
 mod cloaked_unit_drawing;
 mod console;
 mod dialog_hook;
 mod draw_inject;
 mod draw_overlay;
 mod file_hook;
+mod first_person;
 mod fog_style;
 mod game;
 mod game_files;
@@ -90,6 +92,8 @@ mod monitors;
 mod network;
 mod patching;
 mod pe_image;
+mod placement_preview;
+mod reaction_sounds;
 mod rendering;
 mod replay_playback;
 mod replay_save;
@@ -101,6 +105,7 @@ pub(crate) mod sent_group_changes;
 mod shader_replaces;
 mod skin_map;
 mod sound;
+pub(crate) mod sprite_image_pools;
 mod sprite_unit_map;
 mod stat_txt;
 mod terrain_color;
@@ -209,17 +214,16 @@ pub struct BwScr {
     /// How much of the window is vertically used by game screen (0.0 ..= 1.0)
     /// Usually ~0.8 so that the ui console doesn't cover bottom of the map.
     game_screen_height_ratio: Option<Value<f32>>,
+    /// How far the game view is zoomed in: 1.0 is the default, and less than that is zoomed out.
     zoom: Value<f32>,
+    /// The zoom the game is easing the view to. `None` where the analysis did not find it.
+    zoom_animation: Option<first_person::ZoomAnimation>,
     /// What lets a watcher's view scroll past the map's bottom edge, out from under the overlay's
     /// bottom panels. `None` where the analysis did not find it, which leaves the edge where the
     /// game puts it.
     bottom_overpan: Option<BottomOverpan>,
     cursor_scale_factor: Value<f32>,
     units: Value<*mut scr::BwVector>,
-    /// The global `u16[player][group]` table holding the frame each selection group was last
-    /// written on. `None` when the analysis could not place it, which costs the control-groups
-    /// panel its stale marking and nothing else.
-    selection_hotkey_last_used_frames: Option<Value<*mut u16>>,
     /// The map's per-tile flags, `width * height` of them, which carry each player's vision of the
     /// tile. `None` when the analysis could not place them, which costs the observer panels their
     /// map-vision reading and nothing else.
@@ -300,6 +304,9 @@ pub struct BwScr {
     free_fow_sprites: LinkedList<bw::FowSprite>,
     free_images: LinkedList<bw::Image>,
     free_orders: LinkedList<bw::Order>,
+    /// The sprite and image records fog sprites and the UI's pylon power fields take while the
+    /// game keeps them out of the simulation's pools.
+    client_sprite_pool: client_sprite_pool::ClientSpritePool,
 
     uses_new_join_param_variant: bool,
 
@@ -395,6 +402,9 @@ pub struct BwScr {
     do_next_queued_order: VirtualAddress,
     order_attack_unit: VirtualAddress,
     check_unit_resources_and_supply: VirtualAddress,
+    check_order_requirements: VirtualAddress,
+    check_tech_use_requirements: VirtualAddress,
+    next_command_selected_unit: VirtualAddress,
     unit_cost_cache: UnitCostCache,
     game_command_lengths: Vec<u32>,
     prism_pixel_shaders: Vec<VirtualAddress>,
@@ -408,6 +418,7 @@ pub struct BwScr {
     create_game_multiplayer: VirtualAddress,
     spawn_dialog: VirtualAddress,
     step_game_logic: VirtualAddress,
+    step_triggers: VirtualAddress,
     /// One iteration of the in-game loop: message pump, logic step when due, draw and present.
     /// Frame pacing waits at its start; without it the game runs unpaced.
     step_game_loop: Option<VirtualAddress>,
@@ -418,6 +429,9 @@ pub struct BwScr {
     /// What draws the software cursor, and moves it above the overlay; `None` where the analysis
     /// cannot place it all, which leaves the cursor drawn under the overlay.
     software_cursor: Option<SoftwareCursor>,
+    /// `fn()`; advances and draws the particles of the console's skin. `None` where the analysis
+    /// cannot place it, which leaves a hidden console's particles on screen.
+    update_and_draw_particles: Option<VirtualAddress>,
     decide_cursor_type: VirtualAddress,
     tick_gated_work: tick_gates::TickGatedWork,
     /// SC:R's hotkey presses waiting to activate their buttons; `None` where the analysis can't
@@ -444,6 +458,7 @@ pub struct BwScr {
     /// target's selection circle blink, which write into the simulation's memory between logic
     /// steps, or `None` if analysis could not find both.
     click_feedback: Option<ClickFeedback>,
+    reaction_sounds: reaction_sounds::ReactionSounds,
     placement_overlays: Option<PlacementOverlayPools>,
     /// The pylon power fields, or `None` if analysis could not find them.
     pylon_auras: Option<PylonAuras>,
@@ -535,6 +550,21 @@ pub struct BwScr {
     /// (any piece missing) leaves the game's built-in pan behavior untouched rather than failing
     /// game launch.
     grab_pan: Option<GrabPan>,
+    /// Engine pieces for recording first-person replays, or `None` when this build lacks the
+    /// mouse position functions, in which case nothing is recorded.
+    first_person: Option<first_person::FirstPersonEngine>,
+    /// The cursor graphic the game last chose, as a [`BwCursorType`] value.
+    last_cursor_type: AtomicU8,
+    /// `None` when this build lacks them, in which case the viewer's cursor never hides.
+    game_cursor_visibility: Option<first_person::GameCursorVisibility>,
+    /// Whether the viewer's cursor is hidden to leave a replay player's on screen alone.
+    viewer_cursor_hidden: AtomicBool,
+    /// The replay player's selection last copied to the viewer's, see
+    /// [`BwScr::first_person_mirror_selection`].
+    first_person_mirrored_selection: Mutex<Option<first_person::MirroredSelection>>,
+    /// The game's building placement preview, recorded for the local player of a live game and
+    /// shown for the replay player being followed.
+    placement_preview: placement_preview::PlacementPreview,
     /// Whether the user's custom grab pan sensitivity replaces the game's built-in pan behavior
     /// (which moves the camera across the map's entire scrollable extent in 100 pixels of mouse
     /// travel). When false the built-in behavior runs unmodified.
@@ -2419,30 +2449,51 @@ impl BwScr {
     ///
     /// Following ends once the unit is gone or out of sight inside something, and once the view is
     /// anywhere but where following it left the view the frame before: the watcher (or something
-    /// they asked for) has moved it, and following on would pull it straight back.
+    /// they asked for) has moved it, and following on would pull it straight back. Zooming, and
+    /// anything else that resizes the view, shifts it too but doesn't end following (see
+    /// [`Self::resize_view`]).
     unsafe fn follow_unit(&self) {
         unsafe {
-            let mut followed = self.followed_unit.lock();
-            let Some(follow) = followed.as_mut() else {
+            if self.followed_unit.lock().is_none() {
                 return;
-            };
-            let Some(units) = self.unit_array() else {
-                *followed = None;
-                return;
-            };
-            let screen = (self.screen_x.resolve(), self.screen_y.resolve());
-            let unit = units
-                .get_by_unique_id(follow.unique_id)
-                .filter(|unit| !unit.is_hidden());
-            match unit {
-                Some(unit) if follow.left_screen_at.is_none_or(|left| left == screen) => {
+            }
+            match self.followed_unit_with_view(self.screen_position()) {
+                Some(unit) => {
                     self.center_screen(&unit.position());
-                    follow.left_screen_at =
-                        Some((self.screen_x.resolve(), self.screen_y.resolve()));
+                    if let Some(follow) = self.followed_unit.lock().as_mut() {
+                        follow.left_screen_at = Some(self.screen_position());
+                    }
                 }
-                _ => *followed = None,
+                None => *self.followed_unit.lock() = None,
             }
         }
+    }
+
+    /// The followed unit, while following has the view at `screen` and the unit is still in sight.
+    unsafe fn followed_unit_with_view(&self, screen: (u32, u32)) -> Option<Unit> {
+        unsafe {
+            let unique_id = self
+                .followed_unit
+                .lock()
+                .as_ref()
+                .filter(|follow| follow.left_screen_at.is_none_or(|left| left == screen))?
+                .unique_id;
+            self.unit_array()?
+                .get_by_unique_id(unique_id)
+                .filter(|unit| !unit.is_hidden())
+        }
+    }
+
+    /// Runs `resize`, which changes how much of the map the view shows or how far it may scroll,
+    /// without ending a watcher's unit follow.
+    ///
+    /// The view's position is its top left corner, so the view moves whenever it grows or shrinks,
+    /// to keep a point of the map in place (the center, or the one under the pointer as the game
+    /// zooms), and to keep it inside new bounds. Everything that moves it for either has to go
+    /// through here, or [`Self::follow_unit`] takes that for the watcher moving the view.
+    unsafe fn resize_view(&self, resize: impl FnOnce()) {
+        let screen = || unsafe { self.screen_position() };
+        follow_through_resize(&self.followed_unit, screen, resize);
     }
 
     /// Starts following `unit` from the next frame on (see [`Self::follow_unit`]), for a watcher who
@@ -2503,6 +2554,7 @@ impl BwScr {
             let Some(overpan) = &self.bottom_overpan else {
                 return;
             };
+            *overpan.share.lock() = Some(share);
             let zoom = self.zoom.resolve();
             let view_height = self.game_screen_height_bwpx.resolve() as f32;
             let room = (share.max(0.0) * view_height - OVERPAN_UNDERLAP)
@@ -2511,7 +2563,7 @@ impl BwScr {
             let mut moved = false;
             if overpan.padding_tiles.resolve() != tiles {
                 overpan.padding_tiles.write(tiles);
-                (overpan.update_scroll_bounds)();
+                self.resize_view(|| (overpan.update_scroll_bounds)());
                 moved = true;
             }
             let map_height = self.map_height_pixels.resolve() as f32;
@@ -2530,7 +2582,26 @@ impl BwScr {
             if moved {
                 // Through the game's own move, which redraws the view for a position the new
                 // bound pulled in.
-                (self.move_screen)(self.screen_x.resolve(), self.screen_y.resolve());
+                let (x, y) = self.screen_position();
+                self.resize_view(|| (self.move_screen)(x, y));
+            }
+        }
+    }
+
+    /// Re-sizes the room past the map's bottom edge (see [`Self::set_bottom_overpan`]) for the
+    /// view's current height.
+    ///
+    /// A resize recomputes the game's scroll bounds from the room sized for the old height, and the
+    /// overlay only re-sizes it after the frame is drawn, so the view would show past the bottom
+    /// bound for a frame.
+    unsafe fn refit_bottom_overpan(&self) {
+        unsafe {
+            let share = self
+                .bottom_overpan
+                .as_ref()
+                .and_then(|overpan| *overpan.share.lock());
+            if let Some(share) = share {
+                self.set_bottom_overpan(share);
             }
         }
     }
@@ -2835,16 +2906,20 @@ impl BwScr {
     /// A frozen copy of `unit`'s sprite and images, as SC:R's own fog sprite of it holds them.
     ///
     /// SC:R draws the copy at elevation 4, with each image's draw function back to its images.dat
-    /// default (a cloaked building is remembered uncloaked) and its iscript cleared. The images the
-    /// UI links onto sprites from pools of its own (selection circles, health bars and building
-    /// placement overlays) are left out, along with the sprite flags saying it shows them: nothing
-    /// selects a fog sprite.
+    /// default (a cloaked building is remembered uncloaked) and its iscript cleared.
     pub(crate) unsafe fn remembered_look(&self, unit: Unit) -> RememberedLook {
         unsafe { self.copy_unit_sprite(unit, true) }
     }
 
-    /// A copy of `unit`'s sprite and images, either exactly as they are or, `like_fog_sprite`, as
+    /// A copy of `unit`'s sprite and images, either as they are or, `like_fog_sprite`, as
     /// [`Self::remembered_look`] describes.
+    ///
+    /// Either way the images the UI links onto sprites from pools of its own (selection circles,
+    /// health bars and building placement overlays) are left out, along with the sprite flags
+    /// saying it shows them, as SC:R leaves them out of its own fog sprites. A fog sprite made
+    /// from a copy that kept them would hold them as images of the pool fog sprites come from,
+    /// and SC:R, going by the flags and the image ids, would free those to the UI's pools when it
+    /// takes the fog sprite away.
     unsafe fn copy_unit_sprite(&self, unit: Unit, like_fog_sprite: bool) -> RememberedLook {
         /// images.dat's field for an image's draw function.
         const IMAGES_DAT_DRAWFUNC: u32 = 5;
@@ -2858,15 +2933,15 @@ impl BwScr {
                 last_image: null_mut(),
                 ..std::ptr::read(in_sprite)
             };
+            sprite.flags &= !SPRITE_SELECTION_VISUALS;
             if like_fog_sprite {
                 sprite.elevation_level = 4;
-                sprite.flags &= !SPRITE_SELECTION_VISUALS;
             }
             let mut images = SmallVec::new();
             let mut main_image = None;
             let mut in_image = (*in_sprite).first_image;
             while !in_image.is_null() {
-                if !like_fog_sprite || !self.is_ui_image(in_image) {
+                if !self.is_ui_image(in_image) {
                     if in_image == (*in_sprite).main_image {
                         main_image = Some(images.len());
                     }
@@ -2917,17 +2992,33 @@ impl BwScr {
             // (Though allocation failure is an edge case that likely never gets actually hit or
             // tested :/)
             let free_fow_sprites = self.free_fow_sprites.resolve();
-            let free_sprites = self.free_sprites.resolve();
-            let free_images = self.free_images.resolve();
+            let free_lists = self.fog_sprite_free_lists();
             let fow = free_fow_sprites.alloc()?;
-            let sprite = free_sprites.alloc()?;
+            let Some(sprite) = free_lists.sprites.alloc() else {
+                if free_lists.private {
+                    self.note_client_sprite_pool_exhausted(client_sprite_pool::PoolKind::Sprites);
+                }
+                return None;
+            };
             let mut images: SmallVec<[bw::list::Allocation<bw::Image>; 8]> = SmallVec::new();
+            // A private record keeps its own index, which no shared record has.
+            let own_index = (*sprite.value()).index;
             *sprite.value() = scr::Sprite {
                 visibility_mask: 0xff,
                 ..std::ptr::read(&look.sprite)
             };
+            if free_lists.private {
+                (*sprite.value()).index = own_index;
+            }
             for (i, in_image) in look.images.iter().enumerate() {
-                let image = free_images.alloc()?;
+                let Some(image) = free_lists.images.alloc() else {
+                    if free_lists.private {
+                        self.note_client_sprite_pool_exhausted(
+                            client_sprite_pool::PoolKind::Images,
+                        );
+                    }
+                    return None;
+                };
                 *image.value() = bw::Image {
                     parent: sprite.value() as *mut bw::Sprite,
                     ..std::ptr::read(in_image)
@@ -2981,13 +3072,11 @@ impl BwScr {
     }
 
     /// Takes every fog sprite of a player's building (players 0 to 7) off the map, returning it,
-    /// its sprite and its images to SC:R's free lists. Neutral fog sprites stay.
+    /// its sprite and its images to the free lists they came from. Neutral fog sprites stay.
     pub(crate) unsafe fn remove_player_fow_sprites(&self) {
         unsafe {
             let fow_list = self.active_fow_sprites.resolve();
             let free_fow_sprites = self.free_fow_sprites.resolve();
-            let free_sprites = self.free_sprites.resolve();
-            let free_images = self.free_images.resolve();
             let mut fow = *fow_list.start;
             while !fow.is_null() {
                 let next = (*fow).next;
@@ -2998,14 +3087,14 @@ impl BwScr {
                     let mut image = (*sprite).first_image;
                     while !image.is_null() {
                         let next_image = (*image).next;
-                        free_images.add(image);
+                        self.image_free_list_of(image).add(image);
                         image = next_image;
                     }
                     (*sprite).main_image = null_mut();
                     (*sprite).first_image = null_mut();
                     (*sprite).last_image = null_mut();
                     sprite_list.remove(sprite);
-                    free_sprites.add(sprite);
+                    self.sprite_free_list_of(sprite).add(sprite);
                     fow_list.remove(fow);
                     free_fow_sprites.add(fow);
                 }
@@ -3099,6 +3188,15 @@ impl BwScr {
                 );
                 if let Err(e) = result {
                     error!("Unable to write extended replay data: {e}");
+                    // A file that wouldn't take one section is left alone.
+                    return;
+                }
+                let result = crate::replay::add_first_person_data(
+                    handle,
+                    game_thread::setup_info().unwrap(),
+                );
+                if let Err(e) = result {
+                    error!("Unable to write first-person replay data: {e}");
                 }
             }
         }
@@ -3274,14 +3372,31 @@ impl BwScr {
                             self.players(),
                             active_units,
                             &units,
-                            self.selection_hotkey_last_used_frames
-                                .map(|frames| frames.resolve() as *const u16),
                             self.map_tile_flags_slice(game),
                         )
                     },
                 );
                 #[cfg(debug_assertions)]
                 dump_game_stats(&stats);
+            }
+        }
+    }
+
+    /// Records that `player` used each number key marked in `keys` on the frame being simulated,
+    /// for the control-groups panel to dim a key nobody has used for a while. Whether a game records
+    /// them at all is the command hook's to decide.
+    fn note_number_key_uses(&self, player: u8, keys: &[bool]) {
+        if !self.game_started.load(Ordering::Acquire) {
+            return;
+        }
+        let game = unsafe { self.game() };
+        if game.is_null() {
+            return;
+        }
+        let frame = unsafe { (*game).frame_count };
+        if let Some(mut stats) = self.game_stats.lock() {
+            for (key, _) in (0..).zip(keys).filter(|&(_, &used)| used) {
+                stats.number_key_used(player, key, frame);
             }
         }
     }
@@ -3313,8 +3428,6 @@ impl BwScr {
                 self.players(),
                 self.active_units(),
                 &units,
-                self.selection_hotkey_last_used_frames
-                    .map(|frames| frames.resolve() as *const u16),
                 self.map_tile_flags_slice(game),
             );
             stats.refresh_current_state(snapshot, &game_stats::DatUnits);
@@ -4582,7 +4695,7 @@ impl BwScr {
     }
 
     /// Where the camera is, in map pixels.
-    pub(crate) unsafe fn rollback_screen_position(&self) -> (u32, u32) {
+    pub(crate) unsafe fn screen_position(&self) -> (u32, u32) {
         unsafe { (self.screen_x.resolve(), self.screen_y.resolve()) }
     }
 
@@ -4765,7 +4878,7 @@ impl BwScr {
                     (position.y as i32 - half_height) & !7,
                 )
             });
-            let (x, y) = self.rollback_screen_position();
+            let (x, y) = self.screen_position();
             Some(crate::group_recall_probe::ViewReading {
                 view: (x as i32, y as i32),
                 centered_on,
@@ -5064,6 +5177,7 @@ impl bw::Bw for BwScr {
                 }
                 self.is_replay_seeking.store(false, Ordering::Relaxed);
             }
+            self.finish_client_sprite_pool_game();
         }
     }
 
@@ -5535,6 +5649,7 @@ impl bw::Bw for BwScr {
             self.unique_command_user
                 .write(self.local_unique_player_id.resolve());
             self.enable_rng.write(0);
+            self.first_person_command_feedback(commands, storm_player);
         }
     }
 
@@ -5739,6 +5854,8 @@ struct BottomOverpan {
     scroll_max_y: Value<u32>,
     /// Recomputes the bounds after the room changes.
     update_scroll_bounds: unsafe extern "C" fn(),
+    /// The share of the view's height the room was last set to, once the overlay has set it.
+    share: Mutex<Option<f32>>,
 }
 
 /// How many map pixels a tile is.
@@ -5754,6 +5871,26 @@ const OVERPAN_UNDERLAP: f32 = TILE_PIXELS / 4.0;
 struct FollowedUnit {
     unique_id: u32,
     left_screen_at: Option<(u32, u32)>,
+}
+
+/// Runs `resize`, taking any move of the view it makes as following's own doing. `screen` reads where
+/// the view is. A view the watcher had already moved away stays moved away.
+///
+/// A resize may run another one inside it, so `followed` can't stay locked while it runs, and
+/// whether following had the view has to be settled before it.
+fn follow_through_resize(
+    followed: &Mutex<Option<FollowedUnit>>,
+    screen: impl Fn() -> (u32, u32),
+    resize: impl FnOnce(),
+) {
+    let had_view = followed
+        .lock()
+        .as_ref()
+        .is_some_and(|follow| follow.left_screen_at == Some(screen()));
+    resize();
+    if had_view && let Some(follow) = followed.lock().as_mut() {
+        follow.left_screen_at = Some(screen());
+    }
 }
 
 /// Follows the unit with `unique_id`, or stops following if it is the unit already followed, so
@@ -6661,6 +6798,8 @@ mod hooks {
         ) -> u32;
         !0 => SpawnDialog(*mut bw::Dialog, usize, usize) -> usize;
         !0 => StepGameLogic(usize) -> usize;
+        // Takes the milliseconds the frame counts for, which the trigger waits count down by.
+        !0 => StepTriggers(u32);
         !0 => StepNetwork() -> usize;
         // Netcode v2 turn hooks. All cdecl. OUT/IN/PIPE; each falls through to `orig` when there's no
         // live rally-point2 session (see the hook bodies).
@@ -6685,6 +6824,7 @@ mod hooks {
         !0 => DrawMinimapMainPlayerUnits(u32);
         !0 => DrawGraphicLayers(*mut c_void, usize, u32);
         !0 => DrawSoftwareCursor();
+        !0 => UpdateAndDrawParticles();
         !0 => DecideCursorType() -> u32;
         // BW's tick-gated client-side work; see `tick_gates`.
         !0 => UpdateScreenScrolling();
@@ -6730,6 +6870,12 @@ mod hooks {
         !0 => PlaySound(u32, f32, *mut c_void, *mut i32, *mut i32) -> u32;
         // (player, unit id, check supply, show error) -> can afford
         !0 => CheckUnitResourcesAndSupply(u32, u32, u32, u32) -> u32;
+        // (order id, player, unit) -> 1 if the player may give the unit the order
+        !0 => CheckOrderRequirements(u32, u32, *mut bw::Unit) -> u32;
+        // (tech id, player, unit) -> 1 if the player may have the unit use the tech
+        !0 => CheckTechUseRequirements(u32, u32, *mut bw::Unit) -> u32;
+        // () -> the next unit of the commanding player's selection, or null after the last
+        !0 => NextCommandSelectedUnit() -> *mut bw::Unit;
         !0 => ShowGameMessage(*const u8, u32);
         // Place the order confirmation marker at a map position.
         !0 => ShowCursorMarkerAt(i32, i32);
@@ -6767,6 +6913,31 @@ mod hooks {
     // its fog sprite. The unit in ecx on 32-bit.
     thiscall_hooks!(
         !0 => UpdateUnitVisibility(*mut bw::Unit);
+    );
+
+    // What the client-only sprite pool hooks, all cdecl. The pool vectors' resizes take the new
+    // element count (a dword on the stack on 32-bit, which the caller removes); the sprite pool's
+    // init and the two pylon power field passes take nothing.
+    whack_hooks!(0, // cdecl
+        !0 => ResizeSpritePool(u32);
+        !0 => ResizeImagePool(u32);
+        !0 => SpritePoolInit();
+        !0 => ShowPylonAuras();
+        !0 => RefreshPylonAuraVisibility();
+    );
+
+    // The game's per-frame update of its building placement preview. cdecl, no arguments.
+    whack_hooks!(0, // cdecl
+        !0 => UpdateBuildingPlacementPreview();
+    );
+
+    // The rest of what the client-only sprite pool hooks, each taking its one argument in ecx on
+    // 32-bit and no stack arguments. `add_pylon_aura` returns 1 when it made the power field and 0
+    // (the null sprite) when it didn't, in the whole register, which callers test as a whole.
+    thiscall_hooks!(
+        !0 => DuplicateSprite(*const scr::Sprite) -> *mut scr::Sprite;
+        !0 => DestroySprite(*mut scr::Sprite);
+        !0 => AddPylonAura(*mut bw::Unit) -> u32;
     );
 
     system_hooks!(
@@ -6928,6 +7099,8 @@ unsafe fn step_game_logic_hook(
             bw.restore_replay_visions();
             bw.seek_to_replay_start_frame();
             bw.restore_replay_playback();
+            #[cfg(debug_assertions)]
+            bw.apply_replay_speed_from_env();
         } else {
             bw.record_replay_notice();
         }
@@ -6967,6 +7140,8 @@ unsafe fn step_game_logic_hook(
             }
             #[cfg(debug_assertions)]
             crate::rollback::desync_evidence::write_requested_unit_table(bw, frame);
+            #[cfg(debug_assertions)]
+            crate::rollback::desync_evidence::write_requested_bullet_tables(bw, frame);
         }
     }
     #[cfg(debug_assertions)]
@@ -7212,6 +7387,52 @@ mod tests {
 
         toggle_follow(&mut followed, 9);
         assert!(followed.is_none());
+    }
+
+    /// A unit follow that left the view at `left`, and a view now at `screen`.
+    fn followed_view(
+        left: (u32, u32),
+        screen: (u32, u32),
+    ) -> (Mutex<Option<FollowedUnit>>, Cell<(u32, u32)>) {
+        let followed = FollowedUnit {
+            unique_id: 7,
+            left_screen_at: Some(left),
+        };
+        (Mutex::new(Some(followed)), Cell::new(screen))
+    }
+
+    fn left_screen_at(followed: &Mutex<Option<FollowedUnit>>) -> Option<(u32, u32)> {
+        followed.lock().as_ref().unwrap().left_screen_at
+    }
+
+    #[test]
+    fn following_goes_on_through_a_resize() {
+        let (followed, screen) = followed_view((1000, 800), (1000, 800));
+        // A zoom out, over two frames that each move the corner out from the center.
+        for corner in [(960, 776), (920, 752)] {
+            follow_through_resize(&followed, || screen.get(), || screen.set(corner));
+            assert_eq!(left_screen_at(&followed), Some(corner));
+        }
+    }
+
+    #[test]
+    fn following_goes_on_through_a_resize_inside_another() {
+        let (followed, screen) = followed_view((1000, 800), (1000, 800));
+        let view = || screen.get();
+        // The inner resize keeps the view's center in place, the outer one puts its top edge back.
+        follow_through_resize(&followed, view, || {
+            follow_through_resize(&followed, view, || screen.set((1000, 752)));
+            screen.set((1000, 800));
+        });
+        assert_eq!(left_screen_at(&followed), Some((1000, 800)));
+    }
+
+    #[test]
+    fn a_resize_does_not_take_back_a_view_moved_away() {
+        // The watcher scrolled right, and the view is resized before the next frame's follow.
+        let (followed, screen) = followed_view((1000, 800), (1020, 800));
+        follow_through_resize(&followed, || screen.get(), || screen.set((980, 776)));
+        assert_eq!(left_screen_at(&followed), Some((1000, 800)));
     }
 
     #[test]

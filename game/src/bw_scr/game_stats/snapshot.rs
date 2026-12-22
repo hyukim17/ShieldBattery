@@ -7,6 +7,7 @@ use bw_dat::{Game, TechId, Unit, UnitArray, UnitId, UpgradeId, order};
 
 use super::{MAX_PLAYERS, MapVision, TECH_COUNT, TimelineSubject, UNIT_ID_COUNT, UPGRADE_COUNT};
 use crate::bw;
+use crate::bw::commands::NUMBER_KEY_GROUPS;
 use crate::bw::unit::UnitIterator;
 use overlay_ui::observer::advantage;
 
@@ -19,15 +20,6 @@ pub(crate) const SCORE_UNITS_KILLED: u8 = 4;
 /// destroyed goes to the razings score instead.
 const SCORE_KILLS: u8 = 6;
 const SCORE_RAZINGS: u8 = 13;
-
-/// How many selection groups the game keeps per player.
-const HOTKEY_GROUPS: usize = 0x12;
-
-/// How many of those groups are the number keys.
-///
-/// The rest are the selection history SC:R keeps behind the same table; nothing recalls them with a
-/// key, so nothing here reports on them.
-const NUMBER_KEY_GROUPS: usize = 10;
 
 /// The game as one frame left it.
 pub struct GameSnapshot {
@@ -139,17 +131,9 @@ pub struct PlayerSnapshot {
     pub out: bool,
     /// Their allies, as a mask of player ids, counting only alliances held both ways.
     pub allies: u8,
-    /// Their number-key groups, by digit.
-    pub control_groups: [Option<GroupReading>; NUMBER_KEY_GROUPS],
-}
-
-/// One number-key group's living units, tallied by kind in the order the kinds first appear.
-#[derive(Clone, Default)]
-pub struct GroupReading {
-    pub kinds: Vec<(UnitId, u32)>,
-    /// The frame the group was last recalled or bound on, truncated to the width the game keeps it
-    /// at, where the game's stamp table could be read.
-    pub last_used: Option<u16>,
+    /// Their number-key groups, by digit: each one's living units, tallied by kind in the order
+    /// the kinds first appear, or `None` for a key with nothing living on it.
+    pub control_groups: [Option<Vec<(UnitId, u32)>>; NUMBER_KEY_GROUPS],
 }
 
 /// Every player's upgrade and technology state.
@@ -222,14 +206,12 @@ pub struct ResearchSite {
 /// # Safety
 ///
 /// Must run on BW's thread with a game loaded. `bw_players` must point at the game's player table,
-/// with a slot for every player. `hotkey_frames`, where given, must point at the game's own
-/// `u16[player][group]` stamp table, which is what the binary analysis resolves it as.
+/// with a slot for every player.
 pub unsafe fn read_snapshot(
     game: Game,
     bw_players: *const bw::Player,
     active_units: UnitIterator,
     units: &UnitArray,
-    hotkey_frames: Option<*const u16>,
     tile_flags: Option<&[u32]>,
 ) -> GameSnapshot {
     let mut players: [PlayerSnapshot; MAX_PLAYERS] = Default::default();
@@ -330,7 +312,7 @@ pub unsafe fn read_snapshot(
         snapshot.gathered_gas = bw::gathered_gas(game, id);
         snapshot.bank_minerals = game.minerals(id);
         snapshot.bank_gas = game.gas(id);
-        snapshot.supply_used = supply_used(game, id);
+        snapshot.supply_used = supply(game, id).used;
         snapshot.units_killed = game.score(SCORE_UNITS_KILLED, id);
         snapshot.units_lost = game.score(SCORE_UNITS_LOST, id);
         snapshot.kills_score = game.score(SCORE_KILLS, id);
@@ -341,11 +323,7 @@ pub unsafe fn read_snapshot(
             .filter(|&other| other != id && game.allied(id, other) && game.allied(other, id))
             .fold(0, |mask, other| mask | 1 << other);
         for (group, reading) in snapshot.control_groups.iter_mut().enumerate() {
-            *reading = read_control_group(game, units, player, group).map(|kinds| GroupReading {
-                kinds,
-                last_used: hotkey_frames
-                    .and_then(|frames| unsafe { last_used_frame(frames, player, group) }),
-            });
+            *reading = read_control_group(game, units, player, group);
         }
     }
 
@@ -593,19 +571,6 @@ fn read_control_group(
     (!tally.is_empty()).then_some(tally)
 }
 
-/// The frame a group was last written on, read out of the table the game keeps it in.
-///
-/// # Safety
-///
-/// `frames` must point at the game's own `u16[player][group]` stamp table, which is what the binary
-/// analysis resolves it as.
-unsafe fn last_used_frame(frames: *const u16, player: usize, group: usize) -> Option<u16> {
-    if frames.is_null() || player >= MAX_PLAYERS || group >= HOTKEY_GROUPS {
-        return None;
-    }
-    unsafe { Some(frames.add(player * HOTKEY_GROUPS + group).read_unaligned()) }
-}
-
 /// Whether a worker has nothing to do.
 ///
 /// These are the orders a unit sits in while it waits to be told something. A worker mining, moving,
@@ -618,23 +583,42 @@ fn is_idle(unit: Unit) -> bool {
     )
 }
 
-/// Supply in the units the game shows, summed over the three races' tables.
+/// A player's supply in the units the game shows: what their units take up, and how much they have
+/// to build with.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Supply {
+    pub used: u32,
+    pub max: u32,
+}
+
+/// A player's supply, summed over the three races' tables.
 ///
 /// Summed rather than read off the player's own race, because a player can end up owning units of
-/// another race — a mind-controlled dropship, a map that hands them out — and the supply those cost
-/// is supply they are paying for.
-fn supply_used(game: Game, player: u8) -> u32 {
-    // Counted internally at twice what the game shows, because a zergling costs half of one, so what
-    // is used rounds up.
-    let total: u32 = [
+/// another race — a mind-controlled drone that goes on to build a hatchery, a map that hands them
+/// out — and those count against, and add to, supply of their own race's. The cap applies to each
+/// race on its own, so a player with two races' supply can go past it, as SC:R's own observer bar
+/// shows.
+pub(crate) fn supply(game: Game, player: u8) -> Supply {
+    let (used, max) = [
         bw_dat::Race::Zerg,
         bw_dat::Race::Terran,
         bw_dat::Race::Protoss,
     ]
     .into_iter()
-    .map(|race| game.supply_used(player, race))
-    .sum();
-    total.wrapping_add(1) / 2
+    .fold((0u32, 0u32), |(used, max), race| {
+        (
+            used + game.supply_used(player, race),
+            max + game
+                .supply_provided(player, race)
+                .min(game.supply_max(player, race)),
+        )
+    });
+    // Counted internally at twice what the game shows, because a zergling costs half of one, so what
+    // is used rounds up and what is available divides evenly.
+    Supply {
+        used: used.wrapping_add(1) / 2,
+        max: max / 2,
+    }
 }
 
 /// Whether a player has left the game, which the game marks by their slot's type, or been beaten,

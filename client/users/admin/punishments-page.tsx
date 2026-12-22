@@ -1,13 +1,14 @@
-import { ReactNode, useEffect, useRef, useState } from 'react'
+import { Fragment, useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import styled from 'styled-components'
+import styled, { css } from 'styled-components'
 import { ReadonlyDeep } from 'type-fest'
 import { UserGamesRefundSummary } from '../../../common/games/games'
+import { urlPath } from '../../../common/urls'
+import { banReasonToStaffLabel } from '../../../common/users/ban-reasons'
 import {
   ALL_RESTRICTION_KINDS,
   RESTRICTION_REASONS_BY_KIND,
   RestrictionKind,
-  RestrictionReason,
   restrictionReasonToLabel,
 } from '../../../common/users/restrictions'
 import { SbUser, SelfUserJson } from '../../../common/users/sb-user'
@@ -22,13 +23,12 @@ import { useSelfPermissions, useSelfUser } from '../../auth/auth-utils'
 import { openDialog } from '../../dialogs/action-creators'
 import { DialogType } from '../../dialogs/dialog-type'
 import { useForm, useFormCallbacks } from '../../forms/form-hook'
-import { dateTimeFormat, useFormat } from '../../i18n/locale-formats'
-import { FilledButton, TextButton } from '../../material/button'
-import { CheckBox } from '../../material/check-box'
-import { DateTimeTextField } from '../../material/datetime-text-field'
+import { useFormat } from '../../i18n/locale-formats'
+import { FilledButton, OutlinedButton, TextButton } from '../../material/button'
 import { SelectOption } from '../../material/select/option'
 import { Select } from '../../material/select/select'
 import { TextField } from '../../material/text-field'
+import { push } from '../../navigation/routing'
 import { LoadingDotsArea } from '../../progress/dots'
 import { useNow } from '../../react/date-hooks'
 import { useAppDispatch } from '../../redux-hooks'
@@ -44,11 +44,28 @@ import {
 } from '../action-creators'
 import { ConnectedUsername } from '../connected-username'
 import {
-  ALL_PUNISHMENT_DURATIONS,
-  presetEndTime,
-  PunishmentDuration,
-  punishmentDurationToLabel,
-} from './punishment-durations'
+  openPunishmentRowBackground,
+  PunishmentContextPanel,
+  punishmentContextSurface,
+  PunishmentContextToggle,
+} from './punishment-context'
+import { PunishmentDuration } from './punishment-durations'
+import {
+  BanFormModel,
+  describeGamesRefund,
+  RestrictionFormModel,
+  toBanRequest,
+  toRestrictionRequest,
+  validateCustomEndTime,
+} from './punishment-form'
+import {
+  AdminNotesField,
+  banDateFormat,
+  BanReasonFields,
+  DurationFields,
+  RefundGamesCheckBox,
+  RestrictionReasonSelect,
+} from './punishment-form-fields'
 import {
   PunishmentOriginChip,
   PunishmentOriginLinks,
@@ -62,6 +79,14 @@ const AdminSection = styled.div`
 
   border: 1px solid var(--theme-outline-variant);
   border-radius: 4px;
+`
+
+const PageActions = styled.div`
+  margin-bottom: 16px;
+
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
 `
 
 const LoadingError = styled.div`
@@ -96,19 +121,62 @@ const BanTable = styled.table`
   }
 `
 
-const BanRow = styled.tr<{ $expired?: boolean }>`
+const BanRow = styled.tr<{ $expired?: boolean; $open?: boolean }>`
   color: ${props =>
     !props.$expired
       ? 'var(--theme-on-surface)'
       : 'rgb(from var(--theme-on-surface) r g b / var(--theme-disabled-opacity))'};
+
+  ${props =>
+    props.$open
+      ? css`
+          && > td {
+            background-color: ${openPunishmentRowBackground};
+            border-bottom-style: hidden;
+          }
+        `
+      : ''}
 `
 
-const RefundGamesHint = styled.div`
-  ${bodyMedium};
-  padding-left: 32px;
-  margin-bottom: 16px;
-  color: var(--theme-on-surface-variant);
+const ToggleHeaderCell = styled.th`
+  width: 56px;
 `
+
+const ToggleCell = styled.td`
+  && {
+    padding: 4px;
+    text-align: center;
+    overflow: visible;
+  }
+`
+
+/** Holds a row's context panel, spanning every column of the table under the row. */
+const ContextPanelCell = styled.td`
+  && {
+    ${punishmentContextSurface};
+    border-top-style: hidden;
+    white-space: normal;
+    text-overflow: clip;
+  }
+`
+
+/** Tracks which of a table's rows have their context panel open, by the row's punishment ID. */
+function useOpenRows(): [isOpen: (id: string) => boolean, toggle: (id: string) => void] {
+  const [openIds, setOpenIds] = useState<ReadonlySet<string>>(new Set())
+  return [
+    id => openIds.has(id),
+    id =>
+      setOpenIds(prev => {
+        const next = new Set(prev)
+        if (next.has(id)) {
+          next.delete(id)
+        } else {
+          next.add(id)
+        }
+        return next
+      }),
+  ]
+}
 
 const RefundGamesSection = styled.div`
   margin: 24px 0;
@@ -134,40 +202,17 @@ const EmptyState = styled.td`
   color: var(--theme-on-surface-variant);
 `
 
-const banDateFormat = dateTimeFormat({
-  year: 'numeric',
-  month: 'short',
-  day: '2-digit',
-  hour: 'numeric',
-  minute: '2-digit',
-})
-
-interface DurationFormModel {
-  duration: PunishmentDuration
-  /** Only used when `duration` is `Custom`. */
-  endTime: string
-}
-
-interface BanFormModel extends DurationFormModel {
-  reason?: string
-  refundGames: boolean
+const BAN_FORM_DEFAULTS: BanFormModel = {
+  duration: PunishmentDuration.OneDay,
+  endTime: '',
+  reasonKind: '',
+  reason: '',
+  adminNotes: '',
+  refundGames: false,
 }
 
 interface UnbanFormModel {
   reason?: string
-}
-
-interface RestrictionFormModel extends DurationFormModel {
-  kind: RestrictionKind
-  reason?: RestrictionReason
-  adminNotes?: string
-}
-
-const BAN_FORM_DEFAULTS: BanFormModel = {
-  duration: PunishmentDuration.OneDay,
-  endTime: '',
-  reason: '',
-  refundGames: false,
 }
 
 const UNBAN_FORM_DEFAULTS: UnbanFormModel = {
@@ -182,82 +227,6 @@ const RESTRICTION_FORM_DEFAULTS: RestrictionFormModel = {
   adminNotes: '',
 }
 
-/**
- * Returns the end time (in ms) to submit for a form's chosen duration. Presets are measured from
- * the moment this is called, so it should be called at submit time.
- */
-function resolveEndTime({ duration, endTime }: ReadonlyDeep<DurationFormModel>): number {
-  return duration === PunishmentDuration.Custom
-    ? Date.parse(endTime)
-    : presetEndTime(duration, Date.now())
-}
-
-function validateCustomEndTime(
-  value: string,
-  model: ReadonlyDeep<DurationFormModel>,
-): string | undefined {
-  if (model.duration !== PunishmentDuration.Custom) {
-    return undefined
-  }
-  if (!value || Date.parse(value) <= Date.now()) {
-    return 'End time must be in the future'
-  }
-  return undefined
-}
-
-const DurationRow = styled.div`
-  display: flex;
-  align-items: center;
-  gap: 16px;
-  margin-bottom: 16px;
-`
-
-const DurationSelect = styled(Select)`
-  width: 200px;
-  flex-shrink: 0;
-`
-
-const DurationEndPreview = styled.div`
-  ${bodyMedium};
-  color: var(--theme-on-surface-variant);
-`
-
-function DurationPicker({
-  duration,
-  onDurationChange,
-  endTimeInput,
-}: {
-  duration: PunishmentDuration
-  onDurationChange: (duration: PunishmentDuration) => void
-  endTimeInput: ReactNode
-}) {
-  const now = useNow(15_000)
-  const banDateFormatter = useFormat(banDateFormat)
-
-  return (
-    <>
-      <DurationRow>
-        <DurationSelect
-          value={duration}
-          onChange={onDurationChange}
-          label='Length'
-          allowErrors={false}
-          tabIndex={0}>
-          {ALL_PUNISHMENT_DURATIONS.map(d => (
-            <SelectOption key={d} value={d} text={punishmentDurationToLabel(d)} />
-          ))}
-        </DurationSelect>
-        {duration !== PunishmentDuration.Custom ? (
-          <DurationEndPreview>
-            Ends {banDateFormatter.format(presetEndTime(duration, now))}
-          </DurationEndPreview>
-        ) : null}
-      </DurationRow>
-      {duration === PunishmentDuration.Custom ? endTimeInput : null}
-    </>
-  )
-}
-
 export interface AdminPunishmentsPageProps {
   user: SbUser
 }
@@ -267,6 +236,12 @@ export function AdminPunishmentsPage({ user }: AdminPunishmentsPageProps) {
 
   return (
     <>
+      <PageActions>
+        <OutlinedButton
+          label='View in moderation feed'
+          onClick={() => push(urlPath`/admin/moderation-actions/bans?userId=${user.id}`)}
+        />
+      </PageActions>
       <AdminAvatarSection user={user} />
       <BanHistory user={user} selfUser={selfUser} />
       <RestrictionHistory user={user} selfUser={selfUser} />
@@ -380,8 +355,7 @@ function BanHistory({ user, selfUser }: { user: SbUser; selfUser: SelfUserJson }
                 adminBanUser(
                   {
                     userId,
-                    endTime: resolveEndTime(model),
-                    reason: model.reason?.length ? model.reason : undefined,
+                    ...toBanRequest(model),
                     gameId,
                     gameReportId,
                   },
@@ -486,9 +460,7 @@ function GamesRefundResult({ state }: { state: GamesRefundState }) {
       const { summary } = state
       return (
         <GamesRefundText>
-          {`Refunded points in ${summary.refundedGames} game(s)`}
-          {summary.skippedGames ? `, skipped ${summary.skippedGames} with nothing to refund` : ''}
-          {'.'}
+          {describeGamesRefund(summary)}
           {summary.failedGames ? (
             <GamesRefundFailure>
               {` ${summary.failedGames} game(s) failed to refund; refunding again retries them.`}
@@ -551,7 +523,9 @@ function BanHistoryList({
   banHistory: ReadonlyDeep<BanHistoryEntryJson[]>
   now: number
 }) {
+  const { t } = useTranslation()
   const banDateFormatter = useFormat(banDateFormat)
+  const [isOpen, toggleOpen] = useOpenRows()
   return (
     <BanTable>
       <thead>
@@ -560,54 +534,72 @@ function BanHistoryList({
           <TimeCell as='th'>End time</TimeCell>
           <UsernameCell as='th'>Banned by</UsernameCell>
           <th>Reason</th>
+          <th>Admin notes</th>
           <th>Unbanned</th>
           <OriginCell as='th'>Started from</OriginCell>
+          <ToggleHeaderCell aria-hidden='true' />
         </tr>
       </thead>
       <tbody>
         {banHistory.length ? (
-          banHistory.map((b, i) => (
-            <BanRow key={i} $expired={b.startTime <= now && b.endTime <= now}>
-              <TimeCell>{banDateFormatter.format(b.startTime)}</TimeCell>
-              <TimeCell>{banDateFormatter.format(b.endTime)}</TimeCell>
-              <UsernameCell>
-                {b.bannedBy !== undefined ? (
-                  <ConnectedUsername userId={b.bannedBy} />
-                ) : (
-                  <span>- {banSourceToLabel(b.source).toLowerCase()} -</span>
-                )}
-                {b.cascadedFrom !== undefined ? (
-                  <div>
-                    Linked to <ConnectedUsername userId={b.cascadedFrom} />
-                  </div>
-                ) : null}
-              </UsernameCell>
-              <td>{b.reason ?? ''}</td>
-              <td>
-                {b.unbannedBy !== undefined || b.unbannedAt !== undefined ? (
-                  <>
+          banHistory.map(b => (
+            <Fragment key={b.id}>
+              <BanRow $expired={b.startTime <= now && b.endTime <= now} $open={isOpen(b.id)}>
+                <TimeCell>{banDateFormatter.format(b.startTime)}</TimeCell>
+                <TimeCell>{banDateFormatter.format(b.endTime)}</TimeCell>
+                <UsernameCell>
+                  {b.bannedBy !== undefined ? (
+                    <ConnectedUsername userId={b.bannedBy} />
+                  ) : (
+                    <span>- {banSourceToLabel(b.source).toLowerCase()} -</span>
+                  )}
+                  {b.cascadedFrom !== undefined ? (
                     <div>
-                      {b.unbannedBy !== undefined ? (
-                        <ConnectedUsername userId={b.unbannedBy} />
-                      ) : (
-                        <span>- system -</span>
-                      )}
-                      {b.unbannedAt !== undefined
-                        ? ` ${banDateFormatter.format(b.unbannedAt)}`
-                        : ''}
+                      Linked to <ConnectedUsername userId={b.cascadedFrom} />
                     </div>
-                    {b.unbanReason !== undefined ? <div>{b.unbanReason}</div> : null}
-                  </>
-                ) : null}
-              </td>
-              <OriginCell>
-                <PunishmentOriginLinks gameId={b.gameId} gameReportId={b.gameReportId} />
-              </OriginCell>
-            </BanRow>
+                  ) : null}
+                </UsernameCell>
+                <td>{banReasonToStaffLabel(b, t) ?? ''}</td>
+                <td>{b.adminNotes ?? ''}</td>
+                <td>
+                  {b.unbannedBy !== undefined || b.unbannedAt !== undefined ? (
+                    <>
+                      <div>
+                        {b.unbannedBy !== undefined ? (
+                          <ConnectedUsername userId={b.unbannedBy} />
+                        ) : (
+                          <span>- system -</span>
+                        )}
+                        {b.unbannedAt !== undefined
+                          ? ` ${banDateFormatter.format(b.unbannedAt)}`
+                          : ''}
+                      </div>
+                      {b.unbanReason !== undefined ? <div>{b.unbanReason}</div> : null}
+                    </>
+                  ) : null}
+                </td>
+                <OriginCell>
+                  <PunishmentOriginLinks gameId={b.gameId} gameReportId={b.gameReportId} />
+                </OriginCell>
+                <ToggleCell>
+                  <PunishmentContextToggle
+                    expanded={isOpen(b.id)}
+                    onToggle={() => toggleOpen(b.id)}
+                  />
+                </ToggleCell>
+              </BanRow>
+              {isOpen(b.id) ? (
+                <tr>
+                  <ContextPanelCell colSpan={8}>
+                    <PunishmentContextPanel kind='ban' id={b.id} />
+                  </ContextPanelCell>
+                </tr>
+              ) : null}
+            </Fragment>
           ))
         ) : (
           <BanRow>
-            <EmptyState colSpan={6}>No bans found</EmptyState>
+            <EmptyState colSpan={8}>No bans found</EmptyState>
           </BanRow>
         )}
       </tbody>
@@ -625,10 +617,9 @@ export function BanUserForm({
   canRefundGames: boolean
   onSubmit: (model: ReadonlyDeep<BanFormModel>) => void
 }) {
-  const { submit, bindCheckable, bindInput, bindCustom, getInputValue, form } =
-    useForm<BanFormModel>(model, {
-      endTime: validateCustomEndTime,
-    })
+  const { submit, bindCheckable, bindInput, bindCustom, form } = useForm<BanFormModel>(model, {
+    endTime: validateCustomEndTime,
+  })
 
   useFormCallbacks(form, {
     onSubmit,
@@ -637,43 +628,17 @@ export function BanUserForm({
   return (
     <form noValidate={true} onSubmit={submit}>
       <TitleLarge>Ban user</TitleLarge>
-      <DurationPicker
-        duration={getInputValue('duration')}
-        onDurationChange={bindCustom('duration').onChange}
-        endTimeInput={
-          <DateTimeTextField
-            {...bindInput('endTime')}
-            label='End time'
-            floatingLabel={true}
-            inputProps={{ tabIndex: 0 }}
-          />
-        }
-      />
-      <BodyMedium>This reason will be visible to the user!</BodyMedium>
-      <TextField
-        {...bindInput('reason')}
-        label='Ban reason'
-        floatingLabel={true}
-        inputProps={{
-          tabIndex: 0,
-          autoCapitalize: 'off',
-          autoComplete: 'off',
-          autoCorrect: 'off',
-          spellCheck: false,
-        }}
-      />
+      <DurationFields duration={bindCustom('duration')} endTime={bindInput('endTime')} />
+      <BanReasonFields reasonKind={bindCustom('reasonKind')} reason={bindInput('reason')} />
+      <AdminNotesField notes={bindInput('adminNotes')} maxLength={500} />
       {canRefundGames ? (
-        <div>
-          <CheckBox
-            {...bindCheckable('refundGames')}
-            label="Also refund points lost in this player's games"
-            inputProps={{ tabIndex: 0 }}
-          />
-          <RefundGamesHint>
-            Runs Refund games (below) once the ban goes through: their opponents and teammates get
-            back the ranked and league points they lost this season.
-          </RefundGamesHint>
-        </div>
+        <RefundGamesCheckBox
+          refundGames={bindCheckable('refundGames')}
+          hint={
+            'Runs Refund games (below) once the ban goes through: their opponents and teammates ' +
+            'get back the ranked and league points they lost this season.'
+          }
+        />
       ) : null}
       <PunishmentOriginChip />
       <FilledButton label='Ban' tabIndex={0} onClick={submit} />
@@ -801,10 +766,7 @@ function RestrictionHistory({ user, selfUser }: { user: SbUser; selfUser: SelfUs
               adminApplyRestriction(
                 {
                   userId,
-                  kind: model.kind,
-                  endTime: resolveEndTime(model),
-                  reason: model.reason,
-                  adminNotes: model.adminNotes?.length ? model.adminNotes.slice(0, 500) : undefined,
+                  ...toRestrictionRequest(model),
                   gameId,
                   gameReportId,
                 },
@@ -856,6 +818,7 @@ function RestrictionHistoryList({
 }) {
   const { t } = useTranslation()
   const banDateFormatter = useFormat(banDateFormat)
+  const [isOpen, toggleOpen] = useOpenRows()
   return (
     <BanTable>
       <thead>
@@ -868,37 +831,53 @@ function RestrictionHistoryList({
           <th>Admin notes</th>
           <th>Lifted</th>
           <OriginCell as='th'>Started from</OriginCell>
+          <ToggleHeaderCell aria-hidden='true' />
         </tr>
       </thead>
       <tbody>
         {restrictionHistory.length ? (
           restrictionHistory.map(r => (
-            <BanRow key={r.id} $expired={r.startTime <= now && r.endTime <= now}>
-              <RestrictionKindCell>{r.kind}</RestrictionKindCell>
-              <TimeCell>{banDateFormatter.format(r.startTime)}</TimeCell>
-              <TimeCell>{banDateFormatter.format(r.endTime)}</TimeCell>
-              <UsernameCell>
-                {r.restrictedBy !== undefined ? (
-                  <ConnectedUsername userId={r.restrictedBy} />
-                ) : (
-                  <span>- system -</span>
-                )}
-              </UsernameCell>
-              <RestrictionReasonCell>
-                {r.reason !== undefined ? restrictionReasonToLabel(r.reason, t) : ''}
-              </RestrictionReasonCell>
-              <td>{r.adminNotes ?? ''}</td>
-              <td>
-                <RestrictionLiftCell restriction={r} now={now} onLift={onLift} />
-              </td>
-              <OriginCell>
-                <PunishmentOriginLinks gameId={r.gameId} gameReportId={r.gameReportId} />
-              </OriginCell>
-            </BanRow>
+            <Fragment key={r.id}>
+              <BanRow $expired={r.startTime <= now && r.endTime <= now} $open={isOpen(r.id)}>
+                <RestrictionKindCell>{r.kind}</RestrictionKindCell>
+                <TimeCell>{banDateFormatter.format(r.startTime)}</TimeCell>
+                <TimeCell>{banDateFormatter.format(r.endTime)}</TimeCell>
+                <UsernameCell>
+                  {r.restrictedBy !== undefined ? (
+                    <ConnectedUsername userId={r.restrictedBy} />
+                  ) : (
+                    <span>- system -</span>
+                  )}
+                </UsernameCell>
+                <RestrictionReasonCell>
+                  {r.reason !== undefined ? restrictionReasonToLabel(r.reason, t) : ''}
+                </RestrictionReasonCell>
+                <td>{r.adminNotes ?? ''}</td>
+                <td>
+                  <RestrictionLiftCell restriction={r} now={now} onLift={onLift} />
+                </td>
+                <OriginCell>
+                  <PunishmentOriginLinks gameId={r.gameId} gameReportId={r.gameReportId} />
+                </OriginCell>
+                <ToggleCell>
+                  <PunishmentContextToggle
+                    expanded={isOpen(r.id)}
+                    onToggle={() => toggleOpen(r.id)}
+                  />
+                </ToggleCell>
+              </BanRow>
+              {isOpen(r.id) ? (
+                <tr>
+                  <ContextPanelCell colSpan={9}>
+                    <PunishmentContextPanel kind='restriction' id={r.id} />
+                  </ContextPanelCell>
+                </tr>
+              ) : null}
+            </Fragment>
           ))
         ) : (
           <BanRow>
-            <EmptyState colSpan={8}>No restrictions found</EmptyState>
+            <EmptyState colSpan={9}>No restrictions found</EmptyState>
           </BanRow>
         )}
       </tbody>
@@ -1004,7 +983,6 @@ function RestrictUserForm({
   model: RestrictionFormModel
   onSubmit: (model: ReadonlyDeep<RestrictionFormModel>) => void
 }) {
-  const { t } = useTranslation()
   const { submit, bindInput, bindCustom, getInputValue, setInputValue, form } =
     useForm<RestrictionFormModel>(model, {
       endTime: validateCustomEndTime,
@@ -1015,7 +993,6 @@ function RestrictUserForm({
   })
 
   const kind = getInputValue('kind')
-  const reasonOptions = RESTRICTION_REASONS_BY_KIND[kind]
 
   return (
     <form noValidate={true} onSubmit={submit}>
@@ -1035,37 +1012,9 @@ function RestrictUserForm({
           <SelectOption key={kind} value={kind} text={kind} />
         ))}
       </Select>
-      <DurationPicker
-        duration={getInputValue('duration')}
-        onDurationChange={bindCustom('duration').onChange}
-        endTimeInput={
-          <DateTimeTextField
-            {...bindInput('endTime')}
-            label='End time'
-            floatingLabel={true}
-            inputProps={{ tabIndex: 0 }}
-          />
-        }
-      />
-      {reasonOptions.length ? (
-        <Select {...bindCustom('reason')} label='Reason' tabIndex={0}>
-          {reasonOptions.map(reason => (
-            <SelectOption key={reason} value={reason} text={restrictionReasonToLabel(reason, t)} />
-          ))}
-        </Select>
-      ) : null}
-      <TextField
-        {...bindInput('adminNotes')}
-        label='Admin notes (optional)'
-        floatingLabel={true}
-        inputProps={{
-          tabIndex: 0,
-          autoCapitalize: 'off',
-          autoComplete: 'off',
-          autoCorrect: 'off',
-          spellCheck: false,
-        }}
-      />
+      <DurationFields duration={bindCustom('duration')} endTime={bindInput('endTime')} />
+      <RestrictionReasonSelect kind={kind} reason={bindCustom('reason')} />
+      <AdminNotesField notes={bindInput('adminNotes')} />
       <PunishmentOriginChip />
       <FilledButton label='Apply restriction' tabIndex={0} onClick={submit} />
     </form>

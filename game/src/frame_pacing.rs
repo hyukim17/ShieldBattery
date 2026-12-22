@@ -65,7 +65,7 @@ use winapi::um::winuser::IsIconic;
 
 use crate::bw_scr::BwScr;
 
-pub use self::present_stats::track_swap_chains_from;
+pub use self::present_stats::{track_swap_chains_from, wait_for_swap_chain_watch};
 use self::vblank::{Fit, VblankClock};
 
 const ENV_VAR: &str = "SB_FRAME_PACE";
@@ -108,8 +108,14 @@ const HIDDEN_PERIOD: Duration = Duration::from_nanos(1_000_000_000 / 30);
 
 /// Why the game window can't be seen, or `None` if it can: minimized, or covered, which only the
 /// display path knows. A window in front is taken as seen whatever DXGI says, so a mistaken
-/// occlusion status can't slow down the game being played.
+/// occlusion status can't slow down the game being played. A soak run never counts as hidden: it
+/// plays unwatched, mostly behind other windows or with the display asleep, and its logic steps
+/// run once per drawn frame, so the hidden frame rate would hold it to that many steps a second.
 fn hidden_window() -> Option<&'static str> {
+    #[cfg(debug_assertions)]
+    if crate::rollback_soak::armed() {
+        return None;
+    }
     let window = crate::forge::game_window_handle()?;
     if unsafe { IsIconic(window) } != 0 {
         return Some("minimized");
@@ -255,7 +261,8 @@ pub fn configure(setting: Option<&str>, vsync: bool) {
         if vsync { "on" } else { "off" }
     );
     // Installed whatever the mode: it logs which GPU the game renders on, and a mode switched on
-    // mid-game needs the swap chain SC:R made at startup.
+    // mid-game needs the swap chain SC:R made at startup. This only starts it, on a thread of its
+    // own, as it makes a DXGI factory; SC:R's renderer setup waits for it to finish.
     present_stats::install();
     *CONFIG.lock() = Config { mode, vsync };
 }

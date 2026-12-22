@@ -6,7 +6,13 @@ import { ConditionalKeys } from 'type-fest'
 import swallowNonBuiltins from '../common/async/swallow-non-builtins'
 import { timeoutPromise } from '../common/async/timeout-promise'
 import { DEV_INDICATOR } from '../common/flags'
-import { SCR_GAMMA_DEFAULT, SCR_GAMMA_MAX, SCR_GAMMA_MIN } from '../common/settings/blizz-settings'
+import {
+  Announcer,
+  ConsoleSkin,
+  SCR_GAMMA_DEFAULT,
+  SCR_GAMMA_MAX,
+  SCR_GAMMA_MIN,
+} from '../common/settings/blizz-settings'
 import { DEFAULT_LOCAL_SETTINGS } from '../common/settings/default-settings'
 import {
   BlizzardScrSettings,
@@ -29,7 +35,7 @@ import log from './logger'
 import { applyLaunchOverrides, dropLaunchOverriddenSettings } from './scr-launch-overrides'
 
 const VERSION = 34
-const SCR_VERSION = 6
+const SCR_VERSION = 7
 
 /**
  * The `ffaColorPreset` value of the removed `Classic` preset. Settings files written before version
@@ -578,12 +584,44 @@ function scrSettingsFromBlizzard(
   if (settings.gamma !== undefined) {
     settings.gamma = normalizeGamma(settings.gamma)
   }
+  nameUnsetConsoleSkin(settings)
   const rejected: string[] = []
   const valid = pickValidScrSettings(settings, rejected)
   if (rejected.length > 0) {
-    log.warning(`Ignoring Battle.net settings with unusable values: ${rejected.join(', ')}`)
+    log.warning(
+      `Ignoring Battle.net settings with unusable values: ${describeSettings(rejected, settings)}`,
+    )
   }
   return valid
+}
+
+/**
+ * Whether `settings` holds the console skin the way SC:R stores one nobody has picked: an empty
+ * string. The game draws the default console for it, and writes it back in place of a skin the
+ * account can't use. Its options screen writes the id `Default` when the default console is picked.
+ */
+function hasUnsetConsoleSkin(settings: Partial<ScrSettings>): boolean {
+  return (settings.consoleSkin as string | undefined) === ''
+}
+
+/**
+ * Gives a console skin that SC:R left unset the default console's id.
+ *
+ * @returns whether `settings` was changed
+ */
+function nameUnsetConsoleSkin(settings: Partial<ScrSettings>): boolean {
+  if (!hasUnsetConsoleSkin(settings)) {
+    return false
+  }
+  settings.consoleSkin = ConsoleSkin.Default
+  return true
+}
+
+/** Lists the settings named by `keys` with the values `settings` has for them, for a log line. */
+function describeSettings(keys: ReadonlyArray<string>, settings: Record<string, unknown>): string {
+  return keys
+    .map(key => `${key}=${(JSON.stringify(settings[key]) ?? 'undefined').slice(0, 40)}`)
+    .join(', ')
 }
 
 function normalizeGamma(value: unknown): number {
@@ -606,8 +644,6 @@ export class ScrSettingsManager extends SettingsManager<ScrSettings> {
    * change made while a game ran is undone by that read.
    */
   private changedSinceGameFileWritten: Partial<ScrSettings> = {}
-  /** Whether the game settings file was last written with HD graphics forced off. */
-  private hdGraphicsForcedOff = false
 
   /**
    * Creates a new ScrSettings.
@@ -663,10 +699,15 @@ export class ScrSettingsManager extends SettingsManager<ScrSettings> {
       // files written that way can hold values the app can't show or choose (e.g. an empty
       // announcer). Dropped settings fall back to Battle.net's value at launch, like unset ones.
       const { version, ...stored } = this.settings
+      const consoleSkinNamed = nameUnsetConsoleSkin(stored)
       const rejected: string[] = []
       const usable = pickValidScrSettings(stored, rejected)
       if (rejected.length > 0) {
-        log.warning(`Dropping SC:R settings with unusable values: ${rejected.join(', ')}`)
+        log.warning(
+          `Dropping SC:R settings with unusable values: ${describeSettings(rejected, stored)}`,
+        )
+      }
+      if (consoleSkinNamed || rejected.length > 0) {
         this.settings = { version, ...usable }
         needsWrite = true
       }
@@ -762,6 +803,13 @@ export class ScrSettingsManager extends SettingsManager<ScrSettings> {
       newSettings.gamma = normalizeGamma(blizzSettings.gamma)
       newSettings.version = 6
     }
+    if (newSettings.version < 7) {
+      // The game's id for the Hey Jini announcer pack is `HeyJini`; `Jini` is not an id it accepts.
+      if ((newSettings.selectedAnnouncer as string | undefined) === 'Jini') {
+        newSettings.selectedAnnouncer = Announcer.Jini
+      }
+      newSettings.version = 7
+    }
 
     newSettings.version = SCR_VERSION
     return newSettings
@@ -795,7 +843,6 @@ export class ScrSettingsManager extends SettingsManager<ScrSettings> {
   async writeGameSettingsFile(alwaysStartSd = false) {
     log.debug('Writing ScrSettings to game settings file')
     await this.initialized
-    this.hdGraphicsForcedOff = alwaysStartSd
     this.changedSinceGameFileWritten = {}
     const merged = applyLaunchOverrides(
       {
@@ -824,18 +871,35 @@ export class ScrSettingsManager extends SettingsManager<ScrSettings> {
     await this.initialized
     const contents = await fsPromises.readFile(this.gameFilepath, { encoding: 'utf8' })
     const newData = fromBlizzardToSb(JSON.parse(contents))
-    if (this.hdGraphicsForcedOff) {
-      // The file holds the forced value, not the player's preference. Their in-game changes arrive
-      // through `changedSinceGameFileWritten`.
-      dropLaunchOverriddenSettings(newData)
+    // A launch can force HD graphics off in the file, and games launched with and without that can
+    // run side by side and share it, so its value is never taken for the player's preference. Their
+    // in-game changes arrive through `changedSinceGameFileWritten`.
+    dropLaunchOverriddenSettings(newData)
+    if (this.settings.hdGraphicsOn === undefined) {
+      // With no preference saved, games launch with Battle.net's, as they do for any unset setting.
+      const { hdGraphicsOn } = fromBlizzardToSb(this.blizzardSettings)
+      if (hdGraphicsOn !== undefined) {
+        newData.hdGraphicsOn = hdGraphicsOn
+      }
     }
     if (newData.gamma !== undefined) {
       newData.gamma = normalizeGamma(newData.gamma)
     }
+    if (hasUnsetConsoleSkin(newData)) {
+      if (this.settings.consoleSkin === undefined) {
+        nameUnsetConsoleSkin(newData)
+      } else {
+        // The game was given the player's console skin and didn't keep it, which it does for a
+        // skin the account can't use. Their choice stays.
+        delete newData.consoleSkin
+      }
+    }
     const rejected: string[] = []
     const usable = pickValidScrSettings(newData, rejected)
     if (rejected.length > 0) {
-      log.warning(`Ignoring game settings with unusable values: ${rejected.join(', ')}`)
+      log.warning(
+        `Ignoring game settings with unusable values: ${describeSettings(rejected, newData)}`,
+      )
     }
     const changed = this.changedSinceGameFileWritten
     this.changedSinceGameFileWritten = {}

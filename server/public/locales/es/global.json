@@ -173,6 +173,11 @@
       "forgotUsername": "Recuperar nombre de usuario",
       "logIn": "Entrar",
       "password": "Contraseña",
+      "pendingDeletion": {
+        "cancelAndLogIn": "Cancelar eliminación y entrar",
+        "goBack": "Volver",
+        "notice": "Esta cuenta está programada para eliminarse el {{date}}. Si inicias sesión, se cancelará la eliminación y conservarás la cuenta."
+      },
       "rememberMe": "Recuérdame",
       "title": "Inicia sesión en ShieldBattery",
       "username": "Nombre de usuario"
@@ -204,6 +209,7 @@
       "reporting": {
         "notification": "Tu cuenta ha sido restringida para reportar jugadores."
       },
+      "viewGame": "Ver partida",
       "viewRules": "Ver reglas"
     },
     "sessionRestore": {
@@ -225,6 +231,7 @@
     },
     "userErrorDisplay": {
       "accountBanned": "Esta cuenta ha sido baneada.<1><0>Razón:</0><1>{{banReason}}</1></1><2>El baneo expirará en {{expireTime}}.</2>",
+      "accountPendingDeletion": "Esta cuenta está programada para eliminarse.",
       "banWithoutReason": "Sin razón especificada",
       "clientSetupRequired": "Termina de configurar StarCraft en Ajustes y luego vuelve a intentar crear tu cuenta.",
       "clientUpdateRequired": "Hay una nueva versión de ShieldBattery. Actualiza la app y vuelve a intentarlo.",
@@ -310,6 +317,7 @@
     "channelList": {
       "browseChannels": "Explorar canales",
       "createChannel": "Crea canal",
+      "guideLink": "Canales y moderación",
       "noMatchingChannels": "No hay canales de chat coincidentes.",
       "pageHeadline": "Canales de chat",
       "retrievingError": "Hubo un error al recuperar los canales de chat."
@@ -638,6 +646,17 @@
     },
     "errors": {
       "messageNotFound": "No se encontró ese mensaje. Puede que se haya eliminado."
+    },
+    "explainer": {
+      "actions": "## Expulsiones, bans y mensajes eliminados\n\nUsa el menú contextual de un miembro para **Expulsar** o **Banear**, o escribe `/kick <user> [reason]` o `/ban <user> [reason]` en el canal. Los menús y los comandos requieren los mismos permisos.\n\n* Una **expulsión** saca a alguien del canal, pero no le impide volver a unirse. En un canal privado seguirá necesitando una invitación para regresar.\n* Un **ban** saca a alguien del canal y le impide volver hasta que se le quite. Quienes tengan permisos para gestionar bans pueden revisarlos y quitarlos en **Configuración del canal → Usuarios → Usuarios baneados**. Desbanear a alguien le permite volver a unirse, pero no lo añade automáticamente al canal.\n* **Eliminar mensaje** quita un mensaje del canal para todos. Usa el menú del mensaje para eliminar tus propios mensajes de texto o, si tienes los permisos necesarios, los de otra persona.\n\nUna expulsión o un ban de un canal solo afecta a ese canal. Por sí solo no impide jugar partidas ni usar otros canales de ShieldBattery.",
+      "intro": "Los canales son espacios para conocer a otros jugadores, encontrar compañeros de práctica y mantener unida a tu comunidad. La mayoría los gestionan sus propios miembros, con un propietario y moderadores que cuidan la conversación. Esta guía explica cómo participar, gestionar tu propio canal y entender quién puede moderar a quién.",
+      "joining": "## Encontrar y crear canales\n\nExplora o busca en [Canales de chat]({{channelsUrl}}) y elige **Unirse** para entrar en un canal público. Los canales a los que te unes siguen en tu lista aunque cierres la app o te desconectes.\n\nElige **Crea canal** para iniciar tu propia comunidad. Serás su propietario y podrás definir su descripción, tema, banner, insignia y privacidad. La descripción es un buen lugar para explicar para qué sirve el canal y qué se espera de sus miembros.",
+      "ownership": "## Salir y transferir la propiedad\n\nAl salir de un canal pierdes tus permisos de moderación. Volver a unirte no los restaura.\n\nEl propietario puede ceder el canal a otro miembro con **Transferir la propiedad** en **Configuración del canal → Usuarios → Permisos**. Si sale sin hacerlo, la propiedad pasa automáticamente a uno de los miembros restantes, dando prioridad a sus permisos de moderación y después a su antigüedad en el canal. Si quieres decidir quién se queda a cargo, elige a tu sucesor antes de salir.\n\nCuando el último miembro sale de un canal no oficial, el canal y todo su historial de mensajes se eliminan de forma permanente. Desconectarse o cerrar la app no cuenta como salir del canal.",
+      "permissions": "## Dar permisos de moderación\n\nAbre el menú **Más acciones** del canal, entra en **Configuración del canal → Usuarios → Permisos** y selecciona a un miembro. El propietario puede conceder o quitar estos permisos:\n\n* **Expulsar:** permite sacar a un miembro del canal.\n* **Banear:** permite banear a miembros y gestionar los bans del canal.\n* **Editar permisos:** permite conceder o quitar permisos de moderación a miembros. También permite expulsar, banear y gestionar bans, así que concédelo solo a personas en las que confíes para nombrar a otros moderadores.\n\nCualquiera de estos permisos permite también eliminar mensajes de miembros sin permisos de moderación. Los moderadores del canal no pueden expulsar ni banear al propietario ni a otros moderadores, eliminar sus mensajes ni cambiar los permisos de otro moderador. El propietario puede gestionar a los moderadores del canal; solo el personal de ShieldBattery con permisos de moderación de canales puede moderar al propietario. Los permisos de moderación no dan acceso a la configuración general del canal.",
+      "platformRules": "## Moderación del canal y reglas de la plataforma\n\nLos propietarios y moderadores se encargan de sus propias comunidades. Respeta las normas del canal y las [reglas de la plataforma ShieldBattery]({{rulesUrl}}), que se aplican a todos los canales, incluidos los privados.\n\nEl personal de ShieldBattery con permisos de moderación de canales puede intervenir en cualquier canal: moderar a sus propietarios, cambiar el nombre de los canales y cerrarlos o eliminarlos. Las medidas de la plataforma también pueden incluir restricciones de chat, de emparejamiento o de acceso a ShieldBattery. El permiso de un propietario no anula las reglas de la plataforma.",
+      "privacy": "## Canales públicos y privados\n\nLos **canales públicos** aparecen en el explorador de canales. Cualquiera puede unirse si no está baneado del canal. Puedes compartir un enlace al canal para que otros lo encuentren.\n\nLos **canales privados** no aparecen en el explorador público. Los nuevos miembros necesitan un enlace de invitación; un enlace normal al canal no da acceso. El propietario decide si los demás miembros pueden crear invitaciones. Los enlaces de invitación pueden tener una fecha de caducidad y un límite de usos. El propietario puede revocarlos en **Configuración del canal → Usuarios → Enlaces de invitación**. Una invitación válida no permite saltarse un ban del canal.\n\nQue un canal sea privado limita el acceso, pero no lo exime de las reglas de la plataforma. El personal de ShieldBattery con permisos de moderación de canales también puede acceder a los canales privados y moderarlos.",
+      "roles": "## Propietarios, moderadores y miembros\n\n* Los **miembros** pueden chatear y eliminar sus propios mensajes de texto. Unirse a un canal no da autoridad sobre los demás miembros.\n* Los **moderadores del canal** son miembros que tienen al menos un permiso de moderación en ese canal. Su insignia indica su función, pero las herramientas disponibles dependen de sus permisos.\n* El **propietario** controla la configuración del canal, asigna permisos de moderación y puede moderar tanto a los miembros como a los moderadores del canal.\n\nEstas funciones solo se aplican a ese canal. Ser propietario o moderador de un canal no convierte a nadie en parte del personal de ShieldBattery. Los **canales oficiales** no tienen un propietario entre sus miembros: los gestiona el personal de ShieldBattery.",
+      "title": "Cómo funcionan los canales y la moderación"
     },
     "inviteCard": {
       "invalid": "Este enlace de invitación no es válido o ha caducado.",
@@ -1032,6 +1051,7 @@
       "inGame": "En partida",
       "liveNow": "En vivo ahora",
       "loadFailed": "No se pudo cargar la lista de usuarios",
+      "moreMatches": "Puede haber más coincidencias.",
       "noMatches": "Nadie aquí coincide con ese nombre.",
       "offline": "Desconectado",
       "online": "En línea",
@@ -1341,6 +1361,7 @@
     "buttonWatchReplayFrom": "Ver desde {{time}}",
     "buttonWatchReplayLoading": "Cargando…",
     "chatTranscript": {
+      "appOnly": "La transcripción del chat solo está disponible en la app de ShieldBattery.",
       "copy": "Copiar transcripción",
       "draftTitle": "Selección de razas",
       "dropped": "<0>{{name}}</0> se desconectó",
@@ -1351,7 +1372,9 @@
       "left": "<0>{{name}}</0> salió de la partida",
       "leftText": "{{name}} salió de la partida",
       "loadError": "No se pudo cargar la transcripción del chat.",
+      "loading": "Cargando la transcripción del chat…",
       "noReplays": "No se subió ningún replay de esta partida.",
+      "reportedAt": "Reportado en {{time}}",
       "scopeAll": "(TODOS)",
       "scopeTeam": "(EQUIPO)",
       "scopeUnknown": "(?)",
@@ -1371,6 +1394,9 @@
       },
       "detailedResults": "Resultados Individuales Detallados",
       "downloadReplay": "Descargar replay",
+      "endCause": {
+        "graphicsDeviceLost": "Dispositivo gráfico perdido"
+      },
       "hasReport": "Ha reportado",
       "network": {
         "address": "Dirección",
@@ -1651,6 +1677,19 @@
     "pointsHeader": "Puntos",
     "rankHeader": "Rango",
     "season": "Temporada",
+    "seasonStrip": {
+      "daysLeft_one": "Queda <number>{{count}}</number> día",
+      "daysLeft_many": "Quedan <number>{{count}}</number> días",
+      "daysLeft_other": "Quedan <number>{{count}}</number> días",
+      "finalStretch": "Recta final",
+      "finalStretchBarTooltip": "Las dos últimas semanas de la temporada. El bono acumulado deja de crecer en la última semana.",
+      "finalStretchTooltip": "Quedan menos de dos semanas de esta temporada.",
+      "finalWeek": "Última semana · Bono acumulado congelado",
+      "hoursLeft_one": "Queda <number>{{count}}</number> hora",
+      "hoursLeft_many": "Quedan <number>{{count}}</number> horas",
+      "hoursLeft_other": "Quedan <number>{{count}}</number> horas",
+      "week": "Semana {{week}} de {{total}}"
+    },
     "updatedText": "Actualizado: {{timestamp}}",
     "winLossHeader": "Victoria/derrota"
   },
@@ -1751,8 +1790,13 @@
       "error": "No se pudo abandonar la liga. Inténtalo de nuevo.",
       "success": "Has abandonado la liga"
     },
+    "linkCard": {
+      "ended": "Finalizó {{endDate}}",
+      "title": "Liga",
+      "view": "Ver liga"
+    },
     "list": {
-      "acceptingSignups": "Aceptar registros",
+      "acceptingSignups": "Inscripciones abiertas",
       "banned": "Baneado",
       "currentlyRunning": "Actualmente en ejecución",
       "ends": "Finaliza {{endDate}}",
@@ -1763,7 +1807,7 @@
       "manageLeagues": "Administrar ligas",
       "noLeagues": "Sin ligas coincidentes",
       "pageHeadline": "Ligas",
-      "runningNow": "¡Corriendo ahora!",
+      "runningNow": "¡En curso!",
       "starts": "Comienza {{startDate}}",
       "viewAll": "Ver todas las ligas",
       "viewInfo": "Ver información"
@@ -2709,8 +2753,10 @@
     "deleteDialogBody": "Esta noticia se eliminará permanentemente. Esto no se puede deshacer.",
     "deleteDialogTitle": "¿Eliminar \"{{title}}\"?",
     "draft": "Borrador",
+    "draftsAndScheduledTitle": "Borradores y programadas",
     "manageNews": "Gestionar noticias",
     "postDeleted": "Noticia eliminada",
+    "scheduled": "Programada",
     "seeAll": "Ver todas las noticias",
     "unavailable": "Las noticias no están disponibles en este momento."
   },
@@ -2878,7 +2924,7 @@
     "consequences": "No seguir estas normas puede tener consecuencias administrativas, como restricciones de chat, de emparejamiento o de la plataforma.",
     "copyLink": "Copiar enlace a las reglas",
     "intro": "¡Te damos la bienvenida a ShieldBattery! Queremos que todos disfruten su tiempo en nuestra plataforma y, para ello, te pedimos que respetes las siguientes normas de la comunidad:",
-    "list": "1. **Juega limpio.** No se permiten trampas.\n2. **Respeta a los demás.** Evita el lenguaje y el comportamiento abusivos, y trata a los demás jugadores con dignidad.\n3. **Respeta el juego.** No abandones las partidas antes de tiempo.\n4. **Respeta tu nombre.** No se permiten nombres imposibles de leer o de teclear, como los barcodes.",
+    "list": "1. **Juega limpio.** No se permiten trampas.\n2. **Respeta a los demás.** Evita el lenguaje y el comportamiento abusivos, y trata a los demás jugadores con dignidad.\n3. **Respeta el juego.** No abandones las partidas antes de tiempo.\n4. **Respeta tu nombre.** No se permiten nombres imposibles de leer o de teclear, como los barcodes.\n5. **Tu cuenta eres tú.** No compartas tu cuenta con nadie.",
     "title": "Reglas de la plataforma",
     "updateNotification": "Se han actualizado las <2>reglas de la plataforma</2> de ShieldBattery."
   },
@@ -3173,6 +3219,11 @@
           "shown": "Visible",
           "title": "Terreno del minimapa"
         },
+        "overlaySize": {
+          "percent": "{{percent}}%",
+          "title": "Tamaño de la interfaz",
+          "tooltip": "Tamaño de los paneles y textos de ShieldBattery sobre el juego. Nunca serán más grandes de lo que permite la pantalla."
+        },
         "showBonusSkins": "Mostrar aspectos de bonificación",
         "skins": {
           "description": "Deben comprarse a Blizzard.",
@@ -3353,7 +3404,7 @@
       "title": "Juego",
       "video": {
         "alwaysStartSd": "Iniciar siempre las partidas con gráficos SD",
-        "alwaysStartSdNote": "Las partidas empiezan con gráficos SD aunque los gráficos HD estén activados. Puedes cambiar a HD durante la partida.",
+        "alwaysStartSdNote": "Las partidas que juegas empiezan con gráficos SD aunque los gráficos HD estén activados. Los replays y las partidas que observas no se ven afectados. Puedes cambiar a HD durante la partida.",
         "brightness": "Brillo",
         "customFpsLimit": "Límite de FPS personalizado",
         "displayMode": {
@@ -3487,6 +3538,28 @@
         "changePasswordButton": "Cambiar la contraseña",
         "confirmNewPassword": "Confirmar nueva contraseña",
         "currentPassword": "Contraseña actual",
+        "deleteAccount": {
+          "button": "Eliminar cuenta",
+          "checkEach": "Marca cada casilla para confirmar que lo entiendes:",
+          "confirmButton": "Eliminar cuenta",
+          "confirmInstructions": "Para confirmar, escribe tu nombre para mostrar (<1>{{name}}</1>) e introduce tu contraseña.",
+          "dialogTitle": "¿Eliminar tu cuenta?",
+          "displayNameError": "Introduce tu nombre para mostrar tal como aparece",
+          "header": "Eliminar cuenta",
+          "intro_one": "Tu cuenta se eliminará en {{count}} día. Tu sesión se cerrará en todas partes de inmediato. Si vuelves a iniciar sesión antes de esa fecha, se cancelará la eliminación.",
+          "intro_many": "Tu cuenta se eliminará en {{count}} de días. Tu sesión se cerrará en todas partes de inmediato. Si vuelves a iniciar sesión antes de esa fecha, se cancelará la eliminación.",
+          "intro_other": "Tu cuenta se eliminará en {{count}} días. Tu sesión se cerrará en todas partes de inmediato. Si vuelves a iniciar sesión antes de esa fecha, se cancelará la eliminación.",
+          "scheduledContent": "Tu cuenta se eliminará el {{date}}. Para conservarla, inicia sesión antes de esa fecha. También enviamos estos detalles a tu correo electrónico.",
+          "scheduledTitle": "Eliminación de cuenta programada",
+          "summary_one": "Eliminar tu cuenta borra tu correo electrónico, tu contraseña y los datos de tu perfil. Después de solicitarlo, tienes {{count}} día para cambiar de opinión.",
+          "summary_many": "Eliminar tu cuenta borra tu correo electrónico, tu contraseña y los datos de tu perfil. Después de solicitarlo, tienes {{count}} de días para cambiar de opinión.",
+          "summary_other": "Eliminar tu cuenta borra tu correo electrónico, tu contraseña y los datos de tu perfil. Después de solicitarlo, tienes {{count}} días para cambiar de opinión.",
+          "understandsAccountLimit": "Eliminar esta cuenta no te permitirá crear una cuenta adicional. Esta cuenta sigue contando para tu límite de cuentas.",
+          "understandsGamesRemain": "Las partidas que jugaste seguirán visibles para otros jugadores con un nombre anónimo, y sus replays no se modificarán.",
+          "understandsPermanent_one": "Después de {{count}} día, esto no se podrá deshacer. No podrás recuperar esta cuenta, su nombre ni sus estadísticas.",
+          "understandsPermanent_many": "Después de {{count}} de días, esto no se podrá deshacer. No podrás recuperar esta cuenta, su nombre ni sus estadísticas.",
+          "understandsPermanent_other": "Después de {{count}} días, esto no se podrá deshacer. No podrás recuperar esta cuenta, su nombre ni sus estadísticas."
+        },
         "displayName": "Nombre para mostrar",
         "displayNameChangeInfo": "Los nombres para mostrar se pueden cambiar una vez cada 60 días. Los cambios de mayúsculas no cuentan para el límite de cambios de nombre.",
         "displayNameCooldown_one": "Has cambiado tu nombre para mostrar demasiado recientemente. Podrás cambiar tu nombre para mostrar de nuevo en {{count}} día.",
@@ -3648,8 +3721,28 @@
       "repair": "Usa “Analizar y reparar” con StarCraft en la app de Battle.net y vuelve a intentarlo. Si sigue pasando, reinstala ShieldBattery desde shieldbattery.net.",
       "title": "No se pudieron verificar los archivos del juego"
     },
+    "graphicsDeviceLost": {
+      "closeGpuPrograms": "Cierra otros programas que usen tu tarjeta gráfica, como software de grabación, overlays y otros juegos.",
+      "closePrograms": "Cierra otros programas antes de jugar, sobre todo navegadores y otros juegos.",
+      "intro": "Si te pasa más de una vez, prueba lo siguiente:",
+      "lead": "El controlador de tu tarjeta gráfica dejó de responder o se reinició. StarCraft no puede recuperarse de eso, así que la partida tuvo que cerrarse.",
+      "lowMemoryIntro": "Para evitar que vuelva a pasar:",
+      "lowMemoryLead": "Tu PC estaba casi sin memoria, y probablemente por eso fallaron los gráficos del juego. StarCraft no puede recuperarse de eso, así que la partida tuvo que cerrarse.",
+      "overclock": "Si le haces overclock o undervolt a tu tarjeta gráfica, restablece sus valores predeterminados.",
+      "overheating": "Comprueba que tu PC no se esté sobrecalentando.",
+      "pageFile": "Asegúrate de que la unidad de Windows tenga espacio libre. Si cambiaste la configuración de la memoria virtual (archivo de paginación), deja que Windows la administre automáticamente.",
+      "report": "Si sigue pasando, envía un reporte de errores. Incluye registros que nos ayudan a investigarlo.",
+      "reportBug": "Reportar un error",
+      "title": "Un problema gráfico cerró tu partida",
+      "updateBothDrivers": "Actualiza los controladores de {{firstGpu}} y de {{secondGpu}} desde el sitio web de cada fabricante. Windows Update no siempre tiene las últimas versiones.",
+      "updateDriver": "Actualiza el controlador de {{gpu}} desde el sitio web del fabricante. Windows Update no siempre tiene la última versión.",
+      "updateDrivers": "Actualiza los controladores de tu tarjeta gráfica desde el sitio web del fabricante. Windows Update no siempre tiene las últimas versiones."
+    },
     "shieldbatteryHealth": {
       "bottomContents": "Si puede, informar estos como falsos positivos a su proveedor de antivirus ayudará a que esto deje de suceder también para otros usuarios.",
+      "checkAgain": "Comprobar de nuevo",
+      "connectionRestart": "Prueba a reiniciar tu computadora. Si eso no ayuda, revisa si tienes algún software de seguridad o de red que filtre las conexiones locales.",
+      "connectionUnavailable": "ShieldBattery no pudo abrir la conexión local que usa para comunicarse con el juego, así que no se pueden iniciar partidas hasta que esto se solucione.",
       "middleContents": "Esto es a menudo el resultado de que el software antivirus instalado toma medidas sobre los falsos positivos. Es posible que deba agregar excepciones para estos archivos o indicarle al software que los elimine de la cuarentena. También puede intentar reinstalar ShieldBattery.",
       "noProblems": "Su instalación local ahora está libre de problemas.",
       "rescanFiles": "Volver a escanear archivos",
@@ -3665,6 +3758,12 @@
     }
   },
   "systemBar": {
+    "history": {
+      "back": "Atrás (Alt + ←)",
+      "backLabel": "Atrás",
+      "forward": "Adelante (Alt + →)",
+      "forwardLabel": "Adelante"
+    },
     "support": "Apoyar"
   },
   "twitch": {
@@ -3720,6 +3819,17 @@
       "joinLobby": "Unirse al lobby: {{lobbyName}}"
     },
     "admin": {
+      "accountDeletion": {
+        "deleted": {
+          "body": "Esta cuenta se eliminó el {{finalizedAt}}. Su nombre para mostrar, su correo electrónico y su contraseña fueron reemplazados, y nadie puede iniciar sesión en ella.",
+          "recordsPurged": "Su historial de nombres y sus registros de IP se eliminaron el {{recordsPurgedAt}}.",
+          "title": "Cuenta eliminada"
+        },
+        "pending": {
+          "body": "Esta cuenta está programada para eliminarse el {{scheduledFor}}. Su propietario solicitó la eliminación el {{requestedAt}}. Si el propietario inicia sesión antes de esa fecha, la eliminación se cancela.",
+          "title": "Eliminación programada"
+        }
+      },
       "avatar": {
         "description": "Elimina permanentemente el avatar de este usuario. No se puede deshacer.",
         "none": "Este usuario no tiene un avatar configurado.",
@@ -3766,11 +3876,17 @@
         "usedToken": "Token de cambio de nombre usado",
         "userHistory": "Historial de nombres"
       },
+      "notes": {
+        "title": "Notas"
+      },
       "permissions": {
         "title": "Permisos"
       },
       "punishments": {
         "title": "Sanciones"
+      },
+      "staffActions": {
+        "title": "Acciones de moderación"
       }
     },
     "availability": {
@@ -3780,6 +3896,14 @@
       "offline": "Desconectado",
       "online": "Conectado",
       "pickerLabel": "Disponibilidad"
+    },
+    "bans": {
+      "reason": {
+        "abusiveBehavior": "Conducta abusiva",
+        "banEvasion": "Evasión de baneo",
+        "clientIntegrity": "Violación de la integridad del cliente",
+        "inappropriateNameOrAvatar": "Nombre o avatar inapropiado"
+      }
     },
     "card": {
       "divisionUnknown": "División desconocida",
@@ -3920,6 +4044,10 @@
     },
     "titles": {
       "novice": "Principiante"
+    },
+    "usernameField": {
+      "lookupFailed": "Error al buscar",
+      "notFound": "No existe ese jugador"
     }
   },
   "whispers": {

@@ -21,6 +21,7 @@ pub(crate) mod military;
 pub(crate) mod minimap;
 pub(crate) mod on_screen;
 pub mod opening;
+pub(crate) mod perspective;
 pub(crate) mod production;
 pub(crate) mod race_icon;
 pub(crate) mod scoreboard;
@@ -45,11 +46,12 @@ pub use matchup::{
     MatchupForm, MatchupOutcome, MatchupPlayerView, MatchupView, render_matchup_view,
 };
 pub use military::{MilitaryPlayerView, MilitaryView, render_military_view};
-pub use minimap::{MinimapFrameOutcome, MinimapKeys, render_minimap_frame};
+pub use minimap::{MinimapFrameOutcome, MinimapKeys, MinimapPopover, render_minimap_frame};
 pub use on_screen::{
     CountTuning, OnScreenBaseView, OnScreenOutcome, OnScreenPlayerView, OnScreenUnitView,
     OnScreenView, WorkerJob, forget_on_screen_count, render_on_screen_view,
 };
+pub use perspective::{PerspectiveChoice, PerspectiveView};
 pub use production::{
     ProductionIcon, ProductionItemView, ProductionOutcome, ProductionPlayerView, ProductionView,
     WIREFRAME_LAYERS, Wireframe, render_production_view,
@@ -80,6 +82,7 @@ use serde::{Deserialize, Serialize};
 use crate::colors::{GREY_BLUE60, PROTOSS, RANDOM, TERRAN, ZERG};
 use crate::kit::text::TextSpec;
 use crate::kit::widgets::{self, ResourceGlyph};
+pub(crate) use crate::kit::widgets::{PLAYER_SWATCH, paint_player_swatch, paint_player_swatch_in};
 use crate::kit::{motion, text, theme, tiers};
 use crate::shell::Panel;
 use crate::tr;
@@ -111,6 +114,10 @@ pub struct ObserverView {
     pub map_control: Option<MapControlView>,
     /// How many units each player has in the view, for the count shown while Alt is held.
     pub on_screen: OnScreenView,
+    /// The players this game can be watched as, or `None` for a game the host has no recorded
+    /// perspectives for, replay or live. Nothing offers a perspective without one, and the key that
+    /// steps through them stays the game's.
+    pub perspective: Option<PerspectiveView>,
 }
 
 impl ObserverView {
@@ -121,6 +128,14 @@ impl ObserverView {
     /// would be offering the same plot twice.
     pub fn has_teams(&self) -> bool {
         self.matchup.has_teams()
+    }
+
+    /// The perspectives this game can be watched from, where it has at least one to offer: a list
+    /// with nobody in it is as good as none, and a button opening it would open onto nothing.
+    pub(crate) fn perspectives(&self) -> Option<&PerspectiveView> {
+        self.perspective
+            .as_ref()
+            .filter(|perspective| !perspective.choices.is_empty())
     }
 }
 
@@ -212,8 +227,11 @@ pub(crate) fn paint_text(ui: &Ui, rect: Rect, spec: &TextSpec, text: &str, align
     // than in the next. From a middle on the grid the half pixel is exact, and egui rounds an exact
     // half the same way every time.
     let middle = rect.center().y.round_to_pixels(ui.ctx().pixels_per_point());
-    ui.painter()
-        .galley(pos2(x, middle - galley.size().y * 0.5), galley, spec.color);
+    text::paint(
+        ui.painter(),
+        pos2(x, middle - galley.size().y * 0.5),
+        galley,
+    );
 }
 
 /// The ways a count can be written, longest first: the whole number, then thousands (or millions)
@@ -410,15 +428,24 @@ pub(crate) fn paint_icon_glow(painter: &egui::Painter, rect: Rect, alpha: f32) {
 /// brightness: what says whose it is at a glance, and a ground the icon's dark parts stand out
 /// from.
 pub(crate) fn paint_owner_wash(painter: &egui::Painter, rect: Rect, owner: Color32, alpha: f32) {
-    let corner_radius = theme::radius(theme::RADIUS_CHIP);
+    paint_owner_fill(painter, rect, owner, alpha);
+    paint_owner_edge(painter, rect, owner, alpha);
+}
+
+/// The wash half of [`paint_owner_wash`], for a tile that fades its edge apart from its fill.
+pub(crate) fn paint_owner_fill(painter: &egui::Painter, rect: Rect, owner: Color32, alpha: f32) {
     painter.rect_filled(
         rect,
-        corner_radius,
+        theme::radius(theme::RADIUS_CHIP),
         owner.gamma_multiply(OWNER_WASH_ALPHA * alpha),
     );
+}
+
+/// The edge half of [`paint_owner_wash`], for a tile that fades its edge apart from its fill.
+pub(crate) fn paint_owner_edge(painter: &egui::Painter, rect: Rect, owner: Color32, alpha: f32) {
     painter.rect_stroke(
         rect,
-        corner_radius,
+        theme::radius(theme::RADIUS_CHIP),
         Stroke::new(
             theme::HAIRLINE,
             full_brightness(owner).gamma_multiply(OWNER_EDGE_ALPHA * alpha),
@@ -435,34 +462,6 @@ pub(crate) fn paint_player_bar(ui: &Ui, rect: Rect, color: Color32, alpha: f32) 
         theme::radius(theme::RADIUS_TIGHT),
         color.gamma_multiply(alpha),
     );
-}
-
-/// Side of the square of a player's color that marks their row in a panel.
-pub(crate) const PLAYER_SWATCH: f32 = 12.0;
-
-/// Paints a square of a player's color, at `alpha` of itself, which is what ties a row to the
-/// player's units on the map. A square rather than a thin bar, whose sliver of color is too little
-/// to tell a color by. A faint light edge keeps the dark colors (blue, navy) reading as a square
-/// against the panel rather than sinking into it.
-pub(crate) fn paint_player_swatch(ui: &Ui, rect: Rect, color: Color32, alpha: f32) {
-    let corner_radius = theme::radius(theme::RADIUS_CHIP);
-    ui.painter()
-        .rect_filled(rect, corner_radius, color.gamma_multiply(alpha));
-    ui.painter().rect_stroke(
-        rect,
-        corner_radius,
-        Stroke::new(
-            theme::HAIRLINE,
-            theme::alpha(theme::TEXT_PRIMARY, 0.25 * alpha),
-        ),
-        StrokeKind::Inside,
-    );
-}
-
-/// Paints a [`PLAYER_SWATCH`] square of a player's color in the middle of `column`.
-pub(crate) fn paint_player_swatch_in(ui: &Ui, column: Rect, color: Color32, alpha: f32) {
-    let square = Rect::from_center_size(column.center(), Vec2::splat(PLAYER_SWATCH));
-    paint_player_swatch(ui, square, color, alpha);
 }
 
 /// Outlines a tile the pointer is over, for the tiles that act when they are clicked.
@@ -601,14 +600,21 @@ pub(crate) const WING_TOP_GAP: f32 = 14.0;
 /// Gap between a panel and whatever the next one down is placed under.
 pub(crate) const WING_GAP: f32 = 12.0;
 
-/// How wide the bottom panels' column of production stood on control groups is laid out: the
-/// design's width of the wider of the two.
-pub(crate) const BOTTOM_COLUMN_WIDTH: f32 = if control_groups::PANEL_WIDTH > production::PANEL_WIDTH
-{
-    control_groups::PANEL_WIDTH
-} else {
-    production::PANEL_WIDTH
-};
+/// How wide the bottom panels' column of production stood on control groups is laid out. Both
+/// panels are this wide with a full row of tiles on them.
+///
+/// Five points more would leave a 16:9 replay from 1080p up, at the default size, no room for the
+/// column beside the selection panel (see [`ROW_WIDTH`]).
+pub(crate) const BOTTOM_COLUMN_WIDTH: f32 = 620.0;
+
+/// How wide a tile of that column is, and the gap between two. Production and control groups both
+/// lay their rows out by these, so the tiles of one stand straight over the tiles of the other.
+pub(crate) const COLUMN_TILE_WIDTH: f32 = 52.0;
+pub(crate) const COLUMN_TILE_GAP: f32 = 6.0;
+
+/// Gap between the square of the player's own color that leads a row of that column and the row's
+/// first tile.
+pub(crate) const COLUMN_SWATCH_GAP: f32 = 10.0;
 
 /// The narrowest run of the bottom edge the bottom panels are laid along as one row: the production
 /// and control-group column, and the selection panel beside it. Any narrower and the row would have

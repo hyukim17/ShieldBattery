@@ -1,3 +1,4 @@
+import { promises as fsPromises } from 'fs'
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
@@ -24,6 +25,8 @@ vi.mock('fs', async importOriginal => {
 
 /** SC:R's name for the mouse scroll speed setting in its settings file. */
 const MOUSE_SCROLL_SPEED = 'm_mscroll'
+/** SC:R's name for the HD graphics setting in its settings file. */
+const HD_GRAPHICS = 'HDPreferences'
 
 let dir: string
 let sbPath: string
@@ -38,6 +41,7 @@ beforeEach(async () => {
 })
 
 afterEach(async () => {
+  vi.restoreAllMocks()
   await rm(dir, { recursive: true, force: true })
 })
 
@@ -45,7 +49,7 @@ async function createManager(
   sbSettings: Record<string, unknown>,
   blizzardSettings?: Record<string, unknown>,
 ) {
-  await writeFile(sbPath, JSON.stringify({ version: 6, ...sbSettings }))
+  await writeFile(sbPath, JSON.stringify({ version: 7, ...sbSettings }))
   if (blizzardSettings) {
     await writeFile(blizzardPath, JSON.stringify(blizzardSettings))
   }
@@ -112,22 +116,56 @@ describe('ScrSettingsManager', () => {
       mouseSensitivity: 15,
     })
 
-    expect(await manager.get()).toEqual({ version: 6, selectedSkin: '', mouseSensitivity: 15 })
-    expect(JSON.parse(await readFile(sbPath, { encoding: 'utf8' }))).toEqual({
-      version: 6,
-      selectedSkin: '',
-      mouseSensitivity: 15,
-    })
+    // An empty console skin is how the game stores the default console.
+    const expected = { version: 7, consoleSkin: 'Default', selectedSkin: '', mouseSensitivity: 15 }
+    expect(await manager.get()).toEqual(expected)
+    expect(JSON.parse(await readFile(sbPath, { encoding: 'utf8' }))).toEqual(expected)
+  })
+
+  test('loading migrates the legacy Hey Jini announcer id', async () => {
+    await writeFile(
+      sbPath,
+      JSON.stringify({ version: 6, selectedAnnouncer: 'Jini', mouseSensitivity: 15 }),
+    )
+    const manager = new ScrSettingsManager(sbPath, blizzardPath, gamePath)
+    await manager.untilInitialized()
+
+    const expected = { version: 7, selectedAnnouncer: 'HeyJini', mouseSensitivity: 15 }
+    expect(await manager.get()).toEqual(expected)
+    expect(JSON.parse(await readFile(sbPath, { encoding: 'utf8' }))).toEqual(expected)
   })
 
   test('reading back the game settings file ignores unusable values', async () => {
-    const manager = await createManager({ selectedAnnouncer: 'Jini', mouseSensitivity: 15 })
+    const manager = await createManager({ selectedAnnouncer: 'HeyJini', mouseSensitivity: 15 })
     await manager.writeGameSettingsFile()
 
     await editGameFile({ selectedAnnouncer: '', MouseSensitivity: 30 })
     await manager.syncWithGameSettingsFile()
 
-    expect(await manager.get()).toMatchObject({ selectedAnnouncer: 'Jini', mouseSensitivity: 30 })
+    expect(await manager.get()).toMatchObject({
+      selectedAnnouncer: 'HeyJini',
+      mouseSensitivity: 30,
+    })
+  })
+
+  test('a console skin the game left unset reads back as the default console', async () => {
+    const manager = await createManager({ mouseSensitivity: 15 })
+    await manager.writeGameSettingsFile()
+
+    await editGameFile({ selectedConsole: '' })
+    await manager.syncWithGameSettingsFile()
+
+    expect((await manager.get()).consoleSkin).toBe('Default')
+  })
+
+  test("a console skin the game didn't keep stays the player's choice", async () => {
+    const manager = await createManager({ consoleSkin: 'KRC_Gold', mouseSensitivity: 15 })
+    await manager.writeGameSettingsFile()
+
+    await editGameFile({ selectedConsole: '' })
+    await manager.syncWithGameSettingsFile()
+
+    expect((await manager.get()).consoleSkin).toBe('KRC_Gold')
   })
 
   test('changes made before a game launched yield to what the game wrote', async () => {
@@ -140,4 +178,75 @@ describe('ScrSettingsManager', () => {
 
     expect((await manager.get()).mouseSensitivity).toBe(30)
   })
+
+  test('a game launched in SD next to one in HD leaves the saved HD graphics setting alone', async () => {
+    const manager = await createManager({ hdGraphicsOn: true, mouseSensitivity: 15 })
+    await manager.writeGameSettingsFile(true)
+    await manager.writeGameSettingsFile(false)
+
+    // The game in SD writing out all of its settings
+    await editGameFile({ [HD_GRAPHICS]: false, MouseSensitivity: 30 })
+    await manager.syncWithGameSettingsFile()
+
+    expect(await manager.get()).toMatchObject({ hdGraphicsOn: true, mouseSensitivity: 30 })
+  })
+
+  test('a launch that fails to write its settings file leaves the saved HD graphics setting alone', async () => {
+    const manager = await createManager({ hdGraphicsOn: true })
+    await manager.writeGameSettingsFile(true)
+    vi.spyOn(fsPromises, 'writeFile').mockRejectedValueOnce(new Error('EBUSY'))
+    await expect(manager.writeGameSettingsFile(false)).rejects.toThrow('EBUSY')
+
+    await manager.syncWithGameSettingsFile()
+
+    expect((await manager.get()).hdGraphicsOn).toBe(true)
+  })
+
+  test.each([
+    { ended: 'SD', launched: 'HD' },
+    { ended: 'HD', launched: 'SD' },
+  ])(
+    'launching in $launched while the settings of a game in $ended are read back leaves the saved HD graphics setting alone',
+    async ({ ended, launched }) => {
+      const manager = await createManager({ hdGraphicsOn: true })
+      await manager.writeGameSettingsFile(ended === 'SD')
+
+      const readFile = fsPromises.readFile
+      vi.spyOn(fsPromises, 'readFile').mockImplementationOnce(async (...args) => {
+        const contents = await readFile(...args)
+        await manager.writeGameSettingsFile(launched === 'SD')
+        return contents
+      })
+      await manager.syncWithGameSettingsFile()
+      expect((await manager.get()).hdGraphicsOn).toBe(true)
+
+      await manager.syncWithGameSettingsFile()
+      expect((await manager.get()).hdGraphicsOn).toBe(true)
+    },
+  )
+
+  test.each([true, false])(
+    'changing HD graphics in a game is saved (started in SD: %s)',
+    async alwaysStartSd => {
+      const manager = await createManager({ hdGraphicsOn: true })
+      await manager.writeGameSettingsFile(alwaysStartSd)
+
+      await manager.merge({ hdGraphicsOn: false })
+      await manager.syncWithGameSettingsFile()
+
+      expect((await manager.get()).hdGraphicsOn).toBe(false)
+    },
+  )
+
+  test.each([true, false])(
+    "an unset HD graphics setting takes Battle.net's value after a game (started in SD: %s)",
+    async alwaysStartSd => {
+      const manager = await createManager({ mouseSensitivity: 15 }, { [HD_GRAPHICS]: true })
+      await manager.writeGameSettingsFile(alwaysStartSd)
+
+      await manager.syncWithGameSettingsFile()
+
+      expect((await manager.get()).hdGraphicsOn).toBe(true)
+    },
+  )
 })

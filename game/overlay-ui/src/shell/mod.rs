@@ -126,6 +126,18 @@ pub enum Intent {
     ToggleVision { player_id: u8 },
     /// Show the entire map while preserving the chosen player visions for switching back.
     SetShowEntireMap(bool),
+    /// Show the game from the recorded perspective at this index of
+    /// [`observer::PerspectiveView::choices`], or from none.
+    ShowPerspective(Option<u8>),
+    /// What the perspective key asks for, `forward` false with Shift held. What it comes to is the
+    /// host's to decide, since only the host knows whether the watcher has the camera at the
+    /// moment: a camera taken from a followed player is given back to them before the key moves on
+    /// to anybody else.
+    CyclePerspective { forward: bool },
+    /// Whether the shown perspective's camera is followed and its cursor drawn.
+    SetPerspectiveCamera(bool),
+    /// Whether the shown perspective's selection and clicks are shown.
+    SetPerspectiveActions(bool),
     /// Select whatever is making this entry of a player's production row, and on a repeated ask,
     /// move on to the next one of them.
     SelectProduction { player_id: u8, item: u32 },
@@ -277,6 +289,11 @@ pub struct FrameOutput {
     /// The screen rects the overlay owns this frame. A click outside all of them is the game's,
     /// unless the capture says otherwise.
     pub hit_rects: Vec<HitRect>,
+    /// The rects of the panels standing over the game view this frame: the observer panels, the
+    /// playback controls and the dock. A host that draws something of the game's under the
+    /// overlay keeps it out of them: a panel isn't opaque, and the minimap's frames the game's
+    /// own minimap, which is drawn under everything of the overlay's.
+    pub panel_rects: Vec<Rect>,
     pub capture: InputCapture,
     /// Whether the overlay's playback controls are on screen, which is exactly when the game's own
     /// replay plate must not be. Stays true through the plate's exit, so the two never overlap.
@@ -290,11 +307,17 @@ pub struct FrameOutput {
     /// The units of the on-screen count's group the pointer is over the label of, by the same
     /// ids, sorted, for the host to light up.
     pub highlighted_units: Vec<u32>,
+    /// Where on screen the selection panel drew each unit of a selection of several, by the
+    /// unit's place in the selection. Empty while the panel isn't up or draws any other reading.
+    pub selection_tiles: Vec<Rect>,
 }
 
 /// The overlay's per-frame state machine. See the module docs.
 pub struct Shell {
     prefs: PanelPrefs,
+    /// The watcher's own saved `spoiler_free` while spoiler-free is held on for this launch, which
+    /// is what gets saved in place of the live mode. `None` when nothing holds it on.
+    saved_spoiler_free: Option<bool>,
     hotkeys: Hotkeys,
     modals: ModalStack,
     /// The game state the last frame reported, which is what keypresses arriving between frames are
@@ -348,6 +371,7 @@ impl Shell {
     pub fn new() -> Shell {
         Shell {
             prefs: PanelPrefs::default(),
+            saved_spoiler_free: None,
             hotkeys: Hotkeys::defaults(),
             modals: ModalStack::default(),
             host: HostFrame::default(),
@@ -372,19 +396,65 @@ impl Shell {
         &self.prefs
     }
 
+    /// Replaces the prefs with ones the watcher saved. While spoiler-free is held on for the launch
+    /// (see [`Shell::start_spoiler_free`]), the saved prefs' `spoiler_free` is taken as the
+    /// watcher's own choice and the live mode stays as it is, so loading prefs neither lifts the
+    /// hold nor undoes a reveal.
     pub fn set_panel_prefs(&mut self, prefs: PanelPrefs) {
-        self.prefs = prefs;
+        match &mut self.saved_spoiler_free {
+            Some(saved) => {
+                *saved = prefs.spoiler_free;
+                self.prefs = PanelPrefs {
+                    spoiler_free: self.prefs.spoiler_free,
+                    ..prefs
+                };
+            }
+            None => self.prefs = prefs,
+        }
+    }
+
+    /// Turns spoiler-free on for this launch whatever the watcher last left it at, and keeps what
+    /// they left it at (the current value, or whatever prefs are loaded later) as what gets saved.
+    /// Revealing or hiding again from here on only changes the live mode.
+    pub fn start_spoiler_free(&mut self) {
+        if self.saved_spoiler_free.is_none() {
+            self.saved_spoiler_free = Some(self.prefs.spoiler_free);
+        }
+        self.prefs.spoiler_free = true;
+    }
+
+    /// The prefs as they should be saved for the watcher's next game: the live prefs, except that
+    /// where spoiler-free is held on for the launch, `spoiler_free` is the watcher's own saved
+    /// choice rather than the live mode.
+    pub fn panel_prefs_to_save(&self) -> PanelPrefs {
+        PanelPrefs {
+            spoiler_free: self.saved_spoiler_free.unwrap_or(self.prefs.spoiler_free),
+            ..self.prefs
+        }
     }
 
     /// Whether the list of players under the minimap's vision button is open.
     pub fn vision_picker_open(&self) -> bool {
-        self.observer.vision_picker_open()
+        self.observer.minimap_popover() == Some(observer::MinimapPopover::Vision)
     }
 
     /// Opens or closes the list of players under the minimap's vision button, for a host restoring
-    /// what a watcher had open.
+    /// what a watcher had open. Opening it closes the menu of perspectives.
     pub fn set_vision_picker_open(&mut self, open: bool) {
-        self.observer.set_vision_picker_open(open);
+        self.observer
+            .set_minimap_popover_open(observer::MinimapPopover::Vision, open);
+    }
+
+    /// Whether the menu of perspectives the minimap frame's dropdown opens is open.
+    pub fn perspective_picker_open(&self) -> bool {
+        self.observer.minimap_popover() == Some(observer::MinimapPopover::Perspective)
+    }
+
+    /// Opens or closes the menu of perspectives the minimap frame's dropdown opens, for a
+    /// host restoring what a watcher had open. Opening it closes the list of players.
+    pub fn set_perspective_picker_open(&mut self, open: bool) {
+        self.observer
+            .set_minimap_popover_open(observer::MinimapPopover::Perspective, open);
     }
 
     pub fn hotkeys(&self) -> &Hotkeys {
@@ -575,8 +645,7 @@ impl Shell {
             }
             // A modal of the game's own state takes the screen ahead of the list under it, so the
             // list only answers the key while no modal is up.
-            if self.observer.vision_picker_open() && self.top_modal().is_none() {
-                self.observer.set_vision_picker_open(false);
+            if self.top_modal().is_none() && self.observer.close_minimap_popover() {
                 return true;
             }
             // With nothing else to close, a watcher's Escape lets go of what they have selected.
@@ -639,6 +708,7 @@ impl Shell {
         }
 
         let mut hit_rects = Vec::new();
+        let mut selection_tiles = Vec::new();
         // The ambient layer is drawn before the modal layer so the scrim covers it. The diagnostic
         // network-stats panel is not gated on the mode: nothing puts it on screen but the chat
         // command that asks for it, and a player triaging lag needs it while they are playing.
@@ -672,6 +742,7 @@ impl Shell {
                     replay: &mut self.replay,
                     intents: &mut self.intents,
                     hit_rects: &mut hit_rects,
+                    selection_tiles: &mut selection_tiles,
                 },
             ),
             _ => PlaybackControlsPlacement::default(),
@@ -708,16 +779,17 @@ impl Shell {
         let mut health_bars = Vec::new();
         let mut highlighted_units = Vec::new();
         let game_primary_press = self.game_primary_press.take();
+        // Every rect so far is a panel's; the ones after are of what takes the whole screen.
+        let panel_rects: Vec<Rect> = hit_rects.iter().map(|hit| hit.rect).collect();
         match views.observer.filter(|_| observing) {
             Some(view) => {
                 let screen = ctx.viewport_rect();
-                let panels: Vec<Rect> = hit_rects.iter().map(|hit| hit.rect).collect();
                 let outcome = crate::observer::render_on_screen_view(
                     &view.on_screen,
                     ctx,
                     counting_on_screen,
                     screen,
-                    &panels,
+                    &panel_rects,
                     self.host.minimap_rect,
                     game_primary_press,
                 );
@@ -771,11 +843,13 @@ impl Shell {
         FrameOutput {
             intents: std::mem::take(&mut self.intents),
             hit_rects,
+            panel_rects,
             capture: self.capture(),
             playback_controls_shown,
             button_click: widgets::take_activation(ctx) || hotkey_activation,
             health_bars,
             highlighted_units,
+            selection_tiles,
         }
     }
 
@@ -1008,8 +1082,8 @@ impl Shell {
                 true
             }
             Action::ToggleVisionPicker => {
-                let open = !self.observer.vision_picker_open();
-                self.observer.set_vision_picker_open(open);
+                let open = !self.vision_picker_open();
+                self.set_vision_picker_open(open);
                 // The list hangs off the minimap's frame, so asking for it brings the minimap back.
                 if open {
                     self.prefs.minimap = true;
@@ -1049,9 +1123,21 @@ impl Shell {
                 self.prefs.matchup_key(modifiers);
                 true
             }
+            Action::FollowSelection => self.observer.follow_selection(&mut self.intents),
             // The bar reports a measurement the game does not keep, so a game whose host has none
             // leaves the key alone rather than moving a preference nothing can act on.
             Action::ToggleMapControl if !self.observer.map_control_available() => false,
+            // Only a game the host has recorded perspectives for has any to step through, replay or
+            // live, so anywhere else the key stays the game's. Shift walks the other way.
+            Action::CyclePerspective => {
+                if !self.observer.perspectives_available() {
+                    return false;
+                }
+                self.intents.push(Intent::CyclePerspective {
+                    forward: !modifiers.shift,
+                });
+                true
+            }
             _ => match Panel::for_action(action) {
                 Some(panel) => {
                     self.prefs.toggle(panel);
@@ -1134,7 +1220,8 @@ mod tests {
             0.0,
         );
         for action in Action::ALL {
-            if action == Action::CycleVision {
+            // Neither has anything to act on in this game: one vision, and nothing selected.
+            if matches!(action, Action::CycleVision | Action::FollowSelection) {
                 continue;
             }
             let chord = shell.hotkeys().chord_for(action).unwrap();

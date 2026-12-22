@@ -182,13 +182,19 @@ impl BwScr {
                     }
                     let mut sync_seen = false;
                     let mut alliance_or_vision_seen = false;
+                    // A player's own commands: a replay's live commands are the viewer's.
+                    let players_commands = !is_replay || are_recorded_replay_commands != 0;
+                    // Only the observer panels read number-key uses.
+                    let records_number_keys =
+                        players_commands && !is_observer && self.is_replay_or_obs();
+                    let mut number_keys_used = [false; commands::NUMBER_KEY_GROUPS];
                     // New scope for mutex locks (Not necessarily needed but avoiding calling back to
                     // BW with mutexes locked is generally a good pattern to follow IMO)
                     {
                         let mut apm_state = self.apm_state.lock();
                         let apm_player = unique_command_user as u8;
                         let rollback_step = rollback_step().map(|(frame, _)| frame);
-                        let count_apm = (!is_replay || are_recorded_replay_commands != 0)
+                        let count_apm = players_commands
                             && apm_state.as_ref().is_some_and(|apm| {
                                 rollback_step.is_none_or(|step| apm.counts_turn(apm_player, step))
                             });
@@ -202,6 +208,11 @@ impl BwScr {
                             // Live commands of a replay only; see `ReplayPlayback::note_command`.
                             if is_replay && are_recorded_replay_commands == 0 {
                                 self.note_replay_playback_command(command);
+                            }
+                            if records_number_keys
+                                && let Some(key) = commands::number_key_use(command)
+                            {
+                                number_keys_used[key as usize] = true;
                             }
                             match command {
                                 [commands::id::REPLAY_SEEK, rest @ ..] if rest.len() == 4
@@ -242,6 +253,10 @@ impl BwScr {
                         {
                             apm.counted_turn(apm_player, step);
                         }
+                    }
+                    if number_keys_used.contains(&true) {
+                        // By the person who sent it, as the game keeps selections and their groups.
+                        self.note_number_key_uses(unique_command_user as u8, &number_keys_used);
                     }
 
                     if !is_replay
@@ -439,20 +454,14 @@ impl BwScr {
                         self.unique_command_user.write(player.into());
                         ids
                     });
-                    // A replay's chat history records each frame once, and a frame's lines are
-                    // all printed by the end of its step: its commands run ahead of it, and BW may
-                    // advance the frame count partway through it.
-                    let replay = game_thread::is_replay();
-                    if replay {
-                        let frame = self.current_game_frame();
-                        self.chat_history.lock().begin_replay_step(frame);
+                    // A replay's chat history matches the lines a pass over a frame prints
+                    // against the ones it already holds, and a frame's pass starts with its step.
+                    if game_thread::is_replay() {
+                        self.chat_history.lock().begin_replay_step();
                     }
                     crate::remembered_buildings::begin_step(self);
                     orig();
                     crate::remembered_buildings::after_step(self);
-                    if replay {
-                        self.chat_history.lock().finish_replay_step();
-                    }
                     #[cfg(debug_assertions)]
                     if let Some((local, command_user)) = local_ids {
                         self.local_unique_player_id.write(local);
@@ -461,9 +470,16 @@ impl BwScr {
                     self.sample_game_stats();
                     game_thread::after_step_game();
                     self.update_team_colors_from_alliances();
+                    #[cfg(debug_assertions)]
+                    {
+                        self.call_pylon_aura_function_if_asked();
+                        self.audit_client_sprite_pool();
+                    }
                 },
                 address,
             );
+            self.install_client_sprite_pool_hooks(&mut exe, base);
+            self.install_placement_preview_hooks(&mut exe, base);
             match self
                 .update_unit_visibility
                 .filter(|_| self.replay_skins.is_some())
@@ -659,32 +675,34 @@ impl BwScr {
                     // So we just implement the same algorithm but do aspect ratio fix first and
                     // right edge limiting second.
                     //
-                    // Worth noting that update_game_screen_size is called for other cases than
-                    // sd-hd switch, but I *think* that if we limit our changes to trigger only
-                    // when game_screen_width_bwpx has changed, it won't break the other use cases.
-                    // (Not sure what the other use cases are)
-                    //
-                    // If the above doesn't work, reading a global value that selects the screen
-                    // size mode can be used to properly have these changes trigger only on
-                    // sd-hd switch. But there isn't analysis for it right now, so hoping that it
-                    // isn't needed.
-                    let old_width = self.game_screen_width_bwpx.resolve();
-                    let old_x = self.screen_x.resolve();
-                    orig(zoom);
-                    let new_width = self.game_screen_width_bwpx.resolve();
-                    if old_width != new_width {
-                        let new_x = (|| {
-                            let diff = (new_width as i32).checked_sub(old_width as i32)?;
-                            (old_x as i32).checked_sub(diff / 2)
-                        })();
-                        if let Some(new_x) = new_x {
-                            let max_x =
-                                self.map_width_pixels.resolve().saturating_sub(new_width) as i32;
-                            let new_x = new_x.clamp(0, max_x) as u32;
-                            let y = self.screen_y.resolve();
-                            (self.move_screen)(new_x, y);
+                    // The game also resizes the view for every step of a zoom, and it picks what stays
+                    // in place by what asked for the resize: the map point under the pointer for the
+                    // mouse wheel, the view's center for the zoom keys, and the center for a window or
+                    // graphics change. Only the last of those needs the fix, and re-centering a wheel
+                    // step would undo the game's own zoom toward the pointer. The wheel passes a new
+                    // zoom here, while the others can be called with `zoom` already written. A zoom key
+                    // step that looks like a window change is re-centered on the center it was already
+                    // keeping, so the two don't have to be told apart.
+                    self.resize_view(|| {
+                        let old_zoom = self.zoom.resolve();
+                        let old_width = self.game_screen_width_bwpx.resolve();
+                        let old_corner = self.screen_position();
+                        orig(zoom);
+                        self.refit_bottom_overpan();
+                        let new_width = self.game_screen_width_bwpx.resolve();
+                        if old_width == new_width {
+                            return;
                         }
-                    }
+                        if let Some(unit) = self.followed_unit_with_view(old_corner) {
+                            // Where following puts the view every frame, so it doesn't lurch toward
+                            // the pointer and back with every zoom step.
+                            self.center_screen(&unit.position());
+                        } else if zoom == old_zoom {
+                            let max_x = self.map_width_pixels.resolve().saturating_sub(new_width);
+                            let x = recentered_x(old_corner.0, old_width, new_width, max_x);
+                            (self.move_screen)(x, self.screen_y.resolve());
+                        }
+                    });
                 },
                 address,
             );
@@ -873,6 +891,28 @@ impl BwScr {
                 },
                 address,
             );
+            let address = self.check_order_requirements.0 as usize - base;
+            exe.hook_closure_address(
+                CheckOrderRequirements,
+                |order, player, unit, orig| {
+                    game_thread::check_command_requirements(order, player, unit, orig)
+                },
+                address,
+            );
+            let address = self.check_tech_use_requirements.0 as usize - base;
+            exe.hook_closure_address(
+                CheckTechUseRequirements,
+                |tech, player, unit, orig| {
+                    game_thread::check_command_requirements(tech, player, unit, orig)
+                },
+                address,
+            );
+            let address = self.next_command_selected_unit.0 as usize - base;
+            exe.hook_closure_address(
+                NextCommandSelectedUnit,
+                |orig| game_thread::next_command_selected_unit(self.command_user.resolve(), orig),
+                address,
+            );
 
             if let Some(ref patch) = self.replay_minimap_patch {
                 let address = patch.address.0 as usize - base;
@@ -973,6 +1013,12 @@ impl BwScr {
                     let _timing = crate::frame_timing::step();
                     step_game_logic_hook(self, a, o)
                 },
+                address,
+            );
+            let address = self.step_triggers.0 as usize - base;
+            exe.hook_closure_address(
+                StepTriggers,
+                move |frame_delay_ms, orig| orig(self.trigger_step_elapsed_ms(frame_delay_ms)),
                 address,
             );
             if let Some(step_game_loop) = self.step_game_loop {
@@ -1312,12 +1358,17 @@ impl BwScr {
             exe.hook_closure_address(
                 DecideCursorType,
                 move |orig| {
-                    if let Some(render_state) = self.render_state.lock()
-                        && let Some(val) = render_state.overlay.decide_cursor_type()
-                    {
-                        return val as u32;
-                    }
-                    orig()
+                    let overlay_choice = self
+                        .render_state
+                        .lock()
+                        .and_then(|render_state| render_state.overlay.decide_cursor_type());
+                    let cursor_type = match overlay_choice {
+                        Some(val) => val as u32,
+                        None => orig(),
+                    };
+                    self.last_cursor_type
+                        .store(cursor_type as u8, Ordering::Relaxed);
+                    cursor_type
                 },
                 address,
             );
@@ -1480,6 +1531,25 @@ impl BwScr {
                     relative,
                 );
             }
+            // An HD console skin can emit particles along the console's top edge (the sparks of
+            // the 20th Anniversary console). The console only owns the emitters and moves them
+            // into place from its draw entry; the particles themselves are advanced and queued
+            // by a pass of their own, which nothing in the game ties to the console being on
+            // screen. The console's emitters are the only ones the game makes, so the whole pass
+            // goes while the console is hidden, and the particles pick up where they stopped
+            // once it is shown again.
+            if let Some(update_and_draw_particles) = self.update_and_draw_particles {
+                let relative = update_and_draw_particles.0 as usize - base;
+                exe.hook_closure_address(
+                    UpdateAndDrawParticles,
+                    move |orig| {
+                        if !self.console_hidden() {
+                            orig();
+                        }
+                    },
+                    relative,
+                );
+            }
 
             sdf_cache::apply_sdf_cache_hooks(self, &mut exe, base);
             tick_gates::apply_tick_gate_hooks(&self.tick_gated_work, &mut exe, base);
@@ -1546,6 +1616,13 @@ impl BwScr {
     }
 }
 
+/// The left edge of a view whose width went from `old_width` to `new_width` with its center kept in
+/// place, or as close to it as the map's edges allow. `max_x` is the bound for the new width.
+fn recentered_x(x: u32, old_width: u32, new_width: u32, max_x: u32) -> u32 {
+    let grown = i64::from(new_width) - i64::from(old_width);
+    (i64::from(x) - grown / 2).clamp(0, i64::from(max_x)) as u32
+}
+
 /// Hooks DXGI's factory creation exports, which the game makes its factories with, so the DLL
 /// learns when the game has made one (see [`crate::dxgi::game_goes_first`]).
 ///
@@ -1601,5 +1678,29 @@ unsafe fn hook_game_dxgi_factory_creation(patcher: &mut whack::Patcher) {
                 "CreateDXGIFactory", DxgiCreateFactory, create_dxgi_factory_hook;
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_wider_view_keeps_its_center_away_from_the_maps_edges() {
+        assert_eq!(recentered_x(1000, 640, 854, 3242), 893);
+        assert_eq!(recentered_x(893, 854, 640, 3456), 1000);
+    }
+
+    #[test]
+    fn a_wider_view_at_the_right_edge_moves_only_as_far_as_it_has_to() {
+        // On a map 4096 wide, 56 pixels short of the edge: half the growth would leave the view
+        // past it.
+        assert_eq!(recentered_x(3400, 640, 854, 3242), 3242);
+        assert_eq!(recentered_x(3300, 640, 854, 3242), 3193);
+    }
+
+    #[test]
+    fn a_wider_view_at_the_left_edge_stays_on_the_map() {
+        assert_eq!(recentered_x(40, 640, 854, 3242), 0);
     }
 }

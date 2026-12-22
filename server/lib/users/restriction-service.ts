@@ -1,3 +1,4 @@
+import { EventEmitter } from 'node:events'
 import { singleton } from 'tsyringe'
 import { NotificationType } from '../../../common/notifications'
 import { urlPath } from '../../../common/urls'
@@ -9,6 +10,8 @@ import {
 } from '../../../common/users/restrictions'
 import { SbUserId } from '../../../common/users/sb-user-id'
 import transact from '../db/transaction'
+import { findUsersInGame } from '../games/game-models'
+import logger from '../logging/logger'
 import NotificationService from '../notifications/notification-service'
 import { Clock } from '../time/clock'
 import { UserSocketsManager } from '../websockets/socket-groups'
@@ -48,14 +51,61 @@ function toRestrictionsChangedEvent(
   }
 }
 
+/**
+ * Returns the ids of the restrictions whose origin game can be shown to the restricted user.
+ *
+ * A restriction cascades to accounts connected to the target, and a moderator can start one from a
+ * game the target wasn't in, so a user is only pointed at the origin game if they took part in it.
+ * Only the game is ever exposed to them, never the report behind the restriction. If the lookup
+ * fails the restrictions are treated as having no visible game, so the notification still goes out.
+ */
+async function findVisibleOriginGames(
+  restrictions: ReadonlyArray<UserRestriction>,
+): Promise<Set<string>> {
+  const usersByGame = new Map<string, Set<SbUserId>>()
+  for (const r of restrictions) {
+    if (r.gameId !== undefined) {
+      const users = usersByGame.get(r.gameId) ?? new Set<SbUserId>()
+      users.add(r.userId)
+      usersByGame.set(r.gameId, users)
+    }
+  }
+
+  const visible = new Set<string>()
+  for (const [gameId, users] of usersByGame) {
+    try {
+      const participants = new Set(await findUsersInGame(gameId, Array.from(users)))
+      for (const r of restrictions) {
+        if (r.gameId === gameId && participants.has(r.userId)) {
+          visible.add(r.id)
+        }
+      }
+    } catch (err) {
+      logger.error({ err }, 'error checking participation in a restriction origin game')
+    }
+  }
+  return visible
+}
+
+type RestrictionServiceEvents = {
+  /**
+   * Restrictions were applied and are in effect, one entry per restricted user and kind. Lets a
+   * feature act on state a restricted user already holds, which a check made only when they start
+   * something would never reach.
+   */
+  restricted: [restrictions: ReadonlyArray<UserRestriction>]
+}
+
 @singleton()
-export class RestrictionService {
+export class RestrictionService extends EventEmitter<RestrictionServiceEvents> {
   constructor(
     private userSockets: UserSocketsManager,
     private publisher: TypedPublisher<RestrictionEvent>,
     private clock: Clock,
     private notificationService: NotificationService,
   ) {
+    super()
+
     this.userSockets.on('newUser', user => {
       user.subscribe<RestrictionEvent>(getPath(user.userId), async () => {
         return toRestrictionsChangedEvent(await getActiveUserRestrictions(user.userId))
@@ -295,7 +345,11 @@ export class RestrictionService {
   }
 
   private async notifyRestrictionChange(restrictions: UserRestriction[]) {
+    // Emitted before anything that can fail, so a listener still hears about restrictions whose
+    // users couldn't be told
+    this.emit('restricted', restrictions)
     await this.publishActiveRestrictions(restrictions.map(r => r.userId))
+    const visibleGameIds = await findVisibleOriginGames(restrictions)
     await Promise.all(
       restrictions.map(r =>
         this.notificationService.addNotification({
@@ -305,6 +359,7 @@ export class RestrictionService {
             kind: r.kind,
             endTime: Number(r.endTime),
             reason: r.reason,
+            gameId: visibleGameIds.has(r.id) ? r.gameId : undefined,
           },
         }),
       ),

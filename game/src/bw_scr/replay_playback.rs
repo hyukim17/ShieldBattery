@@ -20,6 +20,7 @@ use std::time::{Duration, Instant};
 use byteorder::{ByteOrder, LittleEndian};
 
 use crate::bw::commands;
+use crate::game_thread;
 
 use super::BwScr;
 
@@ -36,6 +37,23 @@ const SEEK_COMMAND_LEN: usize = 5;
 /// never reaches the stream, so the arrival that would clear this never comes. Without a deadline
 /// one refused seek would leave the playback controls unable to seek again for the rest of the replay.
 const SEEK_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// Environment variable naming the speed a replay starts playing at, as the speed command's own
+/// two numbers: `SB_REPLAY_SPEED=6:16` is the fastest speed setting at 16 times its rate, and
+/// `0:4` the slowest setting slowed down 4 times. For checking that a replay simulates the same
+/// frames at every playback rate.
+#[cfg(debug_assertions)]
+const SPEED_ENV_VAR: &str = "SB_REPLAY_SPEED";
+
+/// The speed step [`SPEED_ENV_VAR`] names, if it names one the game takes.
+#[cfg(debug_assertions)]
+fn parse_speed_spec(spec: &str) -> Option<(u32, u32)> {
+    let (speed_index, multiplier) = spec.split_once(':')?;
+    let speed_index = speed_index.trim().parse().ok()?;
+    let multiplier = multiplier.trim().parse().ok()?;
+    (speed_index < 7 && matches!(multiplier, 1 | 2 | 4 | 8 | 16))
+        .then_some((speed_index, multiplier))
+}
 
 /// How replay playback is running, as the last command to change it left it.
 pub struct ReplayPlayback {
@@ -171,7 +189,86 @@ impl ReplayPlayback {
     }
 }
 
+/// The frame delays SC:R's lobby screen plays a game at for a `#X1` to `#X5` tag in the game's
+/// name, by tag level. They replace the frame delay of every speed setting.
+const SPEED_TAG_FRAME_DELAYS_MS: [u32; 5] = [36, 29, 21, 12, 1];
+
+/// The frame delay a game name's speed tag asks for, read the way SC:R's lobby screen reads it:
+/// only the name's first `#` can start the tag, an `X` of either case follows it, and the one
+/// character after that is the level. Whatever comes after the level is ignored.
+fn speed_tag_frame_delay_ms(game_name: &[u8]) -> Option<u32> {
+    let name = game_name.split(|&b| b == 0).next()?;
+    let tag = name.iter().position(|&b| b == b'#')?;
+    match *name.get(tag + 1..tag + 3)? {
+        [b'X' | b'x', level @ b'1'..=b'5'] => {
+            Some(SPEED_TAG_FRAME_DELAYS_MS[usize::from(level - b'1')])
+        }
+        _ => None,
+    }
+}
+
+/// The milliseconds a frame of a replay counts for in its trigger step: the frame delay the game
+/// was played at. That is the delay of the speed setting in the replay's header, unless the game
+/// was started from SC:R's own lobby under a name with a speed tag.
+fn recorded_trigger_step_ms(
+    recorded_speed: u8,
+    game_name: &[u8],
+    played_on_shieldbattery: bool,
+) -> u32 {
+    let tagged = match played_on_shieldbattery {
+        true => None,
+        false => speed_tag_frame_delay_ms(game_name),
+    };
+    tagged.unwrap_or_else(|| overlay_ui::playback_controls::frame_delay_ms(recorded_speed))
+}
+
 impl BwScr {
+    /// The milliseconds the trigger step about to run should count the frame for, given the frame
+    /// delay the game is passing it.
+    ///
+    /// Each player's trigger wait counts down by this once a frame, so it decides which frame a
+    /// wait ends on and with it everything a map's triggers do afterwards. A live game passes the
+    /// frame delay of the speed it is played at, the same on every client. Playback passes the
+    /// frame delay it is being watched at, which is the viewer's speed setting scaled by the
+    /// playback multiplier: left alone, waits would end on different frames at every playback
+    /// rate, and on the recorded ones only at the recorded speed unscaled. A replay's waits count
+    /// down by the recorded speed's frame delay instead, whatever rate it is watched at.
+    ///
+    /// Only the waits follow this. How fast frames are stepped is paced off the game's own reads
+    /// of the frame delay, which stay the viewer's.
+    ///
+    /// SC:R's lobby screen plays a game whose name holds a `#X1` to `#X5` tag at a shorter frame
+    /// delay than any speed setting has, and the game's waits count down by that delay. Nothing in
+    /// a replay records that it happened, so it is read back out of the game name in the header.
+    /// The header keeps the first 23 bytes of the name, and a tag that starts later than that is
+    /// lost: such a game's waits are counted by its speed setting.
+    /// A game started by ShieldBattery never shows that screen and is played at its speed setting
+    /// whatever it is named, so the name of a replay that has ShieldBattery's section is not read.
+    /// SC:R's own playback does not read the name either, and counts such a game's waits by the
+    /// speed setting.
+    ///
+    /// The header holds the speed the game started at. Only a single player game can change speed
+    /// while it is played, and the waits of one that did are counted at its starting speed
+    /// throughout.
+    pub unsafe fn trigger_step_elapsed_ms(&self, frame_delay_ms: u32) -> u32 {
+        unsafe {
+            if self.is_replay.resolve() == 0 {
+                return frame_delay_ms;
+            }
+            let header = self.replay_header.resolve();
+            if header.is_null() {
+                return frame_delay_ms;
+            }
+            let game_info = &(*header).game_info;
+            let game_name = game_info.name;
+            recorded_trigger_step_ms(
+                game_info.game_speed,
+                &game_name,
+                game_thread::sbat_replay_data().is_some(),
+            )
+        }
+    }
+
     /// What the overlay should show of playback this frame.
     pub fn replay_playback_state(&self) -> PlaybackState {
         self.replay_playback.lock().state()
@@ -202,6 +299,29 @@ impl BwScr {
         let command = self.replay_playback.lock().take_restore();
         if let Some(command) = command {
             unsafe { self.send_replay_command(command) };
+        }
+    }
+
+    /// Sets playback to the speed [`SPEED_ENV_VAR`] names, if it is set. Call once the replay
+    /// steps, when commands reach it.
+    #[cfg(debug_assertions)]
+    pub unsafe fn apply_replay_speed_from_env(&self) {
+        let Ok(spec) = std::env::var(SPEED_ENV_VAR) else {
+            return;
+        };
+        let Some((speed_index, multiplier)) = parse_speed_spec(&spec) else {
+            error!(
+                "{SPEED_ENV_VAR}={spec:?} is not <speed 0-6>:<multiplier 1|2|4|8|16>; ignoring it"
+            );
+            return;
+        };
+        info!("{SPEED_ENV_VAR}: playing at speed setting {speed_index}, multiplier {multiplier}");
+        unsafe {
+            self.send_replay_command(ReplayCommand::Speed {
+                speed_index,
+                multiplier,
+                paused: false,
+            });
         }
     }
 
@@ -250,6 +370,83 @@ impl BwScr {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_replay_frame_counts_for_the_recorded_speeds_frame_delay_in_its_trigger_step() {
+        let live_frame_delays = [167, 111, 83, 67, 56, 48, 42];
+        for (speed, delay) in live_frame_delays.into_iter().enumerate() {
+            assert_eq!(
+                recorded_trigger_step_ms(speed as u8, b"1v1 no rush", false),
+                delay
+            );
+            assert_eq!(
+                recorded_trigger_step_ms(speed as u8, b"1v1 no rush", true),
+                delay
+            );
+        }
+    }
+
+    #[test]
+    fn a_speed_tag_in_the_name_of_a_game_from_scrs_lobby_sets_the_frame_delay() {
+        let tagged = [
+            (&b"#X1"[..], 36),
+            (b"#X2 bounds", 29),
+            (b"bounds #x3", 21),
+            (b"bgh#X4\0#X1", 12),
+            (b"#X5", 1),
+            (b"#X12", 36),
+            (b"#X3#X5", 21),
+        ];
+        for (name, delay) in tagged {
+            for speed in 0..7 {
+                assert_eq!(
+                    recorded_trigger_step_ms(speed, name, false),
+                    delay,
+                    "{name:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_name_without_a_whole_speed_tag_leaves_the_recorded_speed() {
+        let untagged = [
+            &b""[..],
+            b"#",
+            b"#X",
+            b"#X0",
+            b"#X6",
+            b"#Xx",
+            b"#Y3",
+            b"# X3",
+            b"X3",
+            b"#1 #X3",
+            b"bounds\0#X3",
+        ];
+        for name in untagged {
+            assert_eq!(speed_tag_frame_delay_ms(name), None, "{name:?}");
+            assert_eq!(recorded_trigger_step_ms(6, name, false), 42, "{name:?}");
+        }
+    }
+
+    #[test]
+    fn a_speed_tag_in_the_name_of_a_game_played_on_shieldbattery_is_not_read() {
+        for level in b'1'..=b'5' {
+            let name = [b'#', b'X', level];
+            assert_eq!(recorded_trigger_step_ms(6, &name, true), 42);
+            assert_eq!(recorded_trigger_step_ms(2, &name, true), 83);
+        }
+    }
+
+    #[cfg(debug_assertions)]
+    #[test]
+    fn a_speed_spec_names_only_speeds_the_game_takes() {
+        assert_eq!(parse_speed_spec("6:16"), Some((6, 16)));
+        assert_eq!(parse_speed_spec("0:4"), Some((0, 4)));
+        assert_eq!(parse_speed_spec("7:1"), None);
+        assert_eq!(parse_speed_spec("6:3"), None);
+        assert_eq!(parse_speed_spec("6"), None);
+    }
 
     #[test]
     fn a_speed_command_is_read_back_exactly_as_it_was_written() {

@@ -295,7 +295,7 @@ impl GameState {
             .expect("Main thread should be waiting for a wakeup");
         async move {
             let sbat_replay_data = match info.is_replay() {
-                true => Some(read_sbat_replay_data(Path::new(&info.map_path))),
+                true => Some(read_replay_extensions(Path::new(&info.map_path))),
                 false => None,
             };
             // We tell BW thread to init, and then it'll stay in forge's WndProc until we're
@@ -716,11 +716,19 @@ impl GameState {
 
                 if let Some(sbat_replay_data_promise) = sbat_replay_data {
                     match sbat_replay_data_promise.await {
-                        Ok(Some(o)) => {
-                            debug!("Loaded shieldbattery replay extension");
-                            game_thread::set_sbat_replay_data(o);
+                        Ok(extensions) => {
+                            if let Some(sbat) = extensions.sbat {
+                                debug!("Loaded shieldbattery replay extension");
+                                game_thread::set_sbat_replay_data(sbat);
+                            }
+                            if !extensions.first_person.is_empty() {
+                                debug!(
+                                    "Loaded {} first-person replay tracks",
+                                    extensions.first_person.len()
+                                );
+                                crate::first_person::set_replay_tracks(extensions.first_person);
+                            }
                         }
-                        Ok(None) => (),
                         Err(e) => {
                             // A failure to read the extra replay data is usually not fatal, so log
                             // it and continue.
@@ -1218,6 +1226,29 @@ impl GameState {
                 return app_socket::send_message(&self.ws_send, "/game/settingsChanged", changed)
                     .map(|_| ())
                     .boxed();
+            }
+            GraphicsDeviceLost(loss) => {
+                let ws_send = self.ws_send.clone();
+                let async_stop = self.async_stop.clone();
+                let game_started = get_bw().has_game_started();
+                return async move {
+                    let _ =
+                        app_socket::send_message(&ws_send, "/game/graphicsDeviceLost", loss).await;
+                    if game_started {
+                        // The game thread leaves the game by itself.
+                        return;
+                    }
+                    let message = SetupProgress {
+                        status: crate::app_messages::SetupProgressInfo {
+                            state: GAME_STATUS_ERROR,
+                            extra: Some("The graphics device was lost while loading".into()),
+                        },
+                    };
+                    let _ =
+                        app_socket::send_message(&ws_send, "/game/setupProgress", message).await;
+                    tokio::spawn(async move { expect_quit(&async_stop).await });
+                }
+                .boxed();
             }
             PlayersRandomized(new_mapping) => {
                 if let InitState::Started(ref mut state) = self.init_state {
@@ -1990,7 +2021,13 @@ fn start_game_request(
     Ok(wait_done)
 }
 
-async fn read_sbat_replay_data(path: &Path) -> Result<Option<replay::SbatReplayData>, io::Error> {
+/// The sections ShieldBattery adds to the replays it saves.
+struct ReplayExtensions {
+    sbat: Option<replay::SbatReplayData>,
+    first_person: Vec<crate::first_person::track::Track>,
+}
+
+async fn read_replay_extensions(path: &Path) -> Result<ReplayExtensions, io::Error> {
     use byteorder::{ByteOrder, LittleEndian};
     use tokio::fs;
     use tokio::io::{AsyncReadExt, AsyncSeekExt};
@@ -2000,8 +2037,12 @@ async fn read_sbat_replay_data(path: &Path) -> Result<Option<replay::SbatReplayD
     file.read_exact(&mut buffer).await?;
     let magic = LittleEndian::read_u32(&buffer[0xc..]);
     let scr_extension_offset = LittleEndian::read_u32(&buffer[0x10..]);
+    let mut extensions = ReplayExtensions {
+        sbat: None,
+        first_person: Vec::new(),
+    };
     if magic != 0x53526573 {
-        return Ok(None);
+        return Ok(extensions);
     }
     let end_pos = file.seek(io::SeekFrom::End(0)).await?;
     file.seek(io::SeekFrom::Start(scr_extension_offset as u64))
@@ -2010,6 +2051,7 @@ async fn read_sbat_replay_data(path: &Path) -> Result<Option<replay::SbatReplayD
     let mut buffer = vec![0u8; length];
     file.read_exact(&mut buffer).await?;
     let mut pos = 0;
+    let mut first_person_read = false;
     while pos < length {
         let header = match buffer.get(pos..(pos + 8)) {
             Some(s) => s,
@@ -2017,19 +2059,26 @@ async fn read_sbat_replay_data(path: &Path) -> Result<Option<replay::SbatReplayD
         };
         let id = LittleEndian::read_u32(header);
         let section_length = LittleEndian::read_u32(&header[4..]) as usize;
-        if id == replay::SECTION_ID {
-            let data = Some(())
-                .and_then(|()| buffer.get(pos.checked_add(8)?..)?.get(..section_length))
-                .and_then(replay::parse_shieldbattery_data);
-            return match data {
-                Some(o) => Ok(Some(o)),
-                None => Err(io::Error::other("Failed to parse shieldbattery section")),
-            };
-        } else {
-            pos = pos.saturating_add(section_length).saturating_add(8);
+        let payload = || buffer.get(pos.checked_add(8)?..)?.get(..section_length);
+        if id == replay::SECTION_ID && extensions.sbat.is_none() {
+            match payload().and_then(replay::parse_shieldbattery_data) {
+                Some(o) => extensions.sbat = Some(o),
+                None => return Err(io::Error::other("Failed to parse shieldbattery section")),
+            }
+        } else if id == crate::first_person::track::SECTION_ID && !first_person_read {
+            // Only a replay's first such section is read, whatever comes of it: reading one
+            // can take a while and a lot of memory, both of which a section has limits on, and
+            // a file can hold any number of sections.
+            first_person_read = true;
+            // First-person data is optional; a section that doesn't parse just isn't shown.
+            match payload().and_then(crate::first_person::track::parse_section) {
+                Some(section) => extensions.first_person = section.tracks,
+                None => warn!("Failed to parse first-person replay section"),
+            }
         }
+        pos = pos.saturating_add(section_length).saturating_add(8);
     }
-    Ok(None)
+    Ok(extensions)
 }
 
 #[cfg(test)]
@@ -2105,6 +2154,30 @@ mod tests {
         assert!(name.starts_with(b"test game"));
         let map_name = data.map_name;
         assert!(map_name.starts_with(b"Fighting Spirit"));
+    }
+
+    #[test]
+    fn only_a_ums_game_on_an_eud_map_runs_eud_triggers() {
+        let mut info = v2_setup_info();
+        assert!(!info.runs_eud_triggers());
+
+        let MapInfo::Game(ref mut game_map) = info.map else {
+            panic!("fixture is a map game");
+        };
+        game_map.map_data.is_eud = true;
+        assert!(
+            !info.runs_eud_triggers(),
+            "a melee game runs melee triggers on any map"
+        );
+
+        info.game_type = crate::app_messages::GameType::Ums;
+        assert!(info.runs_eud_triggers());
+
+        let MapInfo::Game(ref mut game_map) = info.map else {
+            panic!("fixture is a map game");
+        };
+        game_map.map_data.is_eud = false;
+        assert!(!info.runs_eud_triggers());
     }
 
     #[test]

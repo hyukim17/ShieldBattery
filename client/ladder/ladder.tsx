@@ -30,7 +30,6 @@ import { RaceChar, raceCharToInitial, raceCharToLabel } from '../../common/races
 import { urlPath } from '../../common/urls'
 import { SbUser } from '../../common/users/sb-user'
 import { SbUserId } from '../../common/users/sb-user-id'
-import { useTrackPageView } from '../analytics/analytics'
 import { useSelfUser } from '../auth/auth-utils'
 import { Avatar } from '../avatars/avatar'
 import { useMediaQuery } from '../dom/use-media-query'
@@ -48,7 +47,7 @@ import {
   useMatchmakingTypeShortcuts,
 } from '../matchmaking/matchmaking-type-nav'
 import { LadderPlayerIcon } from '../matchmaking/rank-icon'
-import { SeasonEndDate, useUpcomingSeasonEnd } from '../matchmaking/season-end-date'
+import { useUpcomingSeasonEnd } from '../matchmaking/season-end-date'
 import { IconButton, useButtonState } from '../material/button'
 import { buttonReset } from '../material/button-reset'
 import { LinkButton } from '../material/link-button'
@@ -90,6 +89,7 @@ import {
   searchCurrentSeasonRankings,
   searchPreviousSeasonRankings,
 } from './action-creators'
+import { SeasonStrip } from './season-strip'
 
 /**
  * Viewport width below which the 224px mode rail is dropped in favor of a strip of Mode/Season
@@ -224,6 +224,12 @@ const ContentHeader = styled.div`
   flex-shrink: 0;
   padding: 16px 24px 12px;
 
+  @container ladder-content (width < ${NARROW_LAYOUT_BELOW_PX}px) {
+    padding: 12px 16px;
+  }
+`
+
+const HeaderRow = styled.div`
   display: flex;
   align-items: center;
   gap: 16px;
@@ -231,10 +237,6 @@ const ContentHeader = styled.div`
   @container ladder-content (width < ${STACKED_LAYOUT_BELOW_PX}px) {
     flex-wrap: wrap;
     row-gap: 12px;
-  }
-
-  @container ladder-content (width < ${NARROW_LAYOUT_BELOW_PX}px) {
-    padding: 12px 16px;
   }
 `
 
@@ -329,7 +331,6 @@ export function Ladder({ matchmakingType: routeType, seasonId }: LadderProps) {
   const matchmakingType =
     routeType ??
     (savedType && ALL_MATCHMAKING_TYPES.includes(savedType) ? savedType : MatchmakingType.Match1v1)
-  useTrackPageView(urlPath`/ladder/${matchmakingType}`)
   const { t } = useTranslation()
   const shortTimestampFormat = useFormat(shortTimestamp)
   const longTimestampFormat = useFormat(longTimestamp)
@@ -532,10 +533,11 @@ export function Ladder({ matchmakingType: routeType, seasonId }: LadderProps) {
   const season = activeSeasonId ? seasons.get(activeSeasonId) : undefined
 
   const seasonEnd = useUpcomingSeasonEnd(season?.id === currentSeasonId ? season : undefined)
+  const showSeasonStrip = season !== undefined && seasonEnd !== undefined
 
   const subtitleSegments = [
-    season ? <span key='season'>{season.name}</span> : null,
-    seasonEnd !== undefined ? <SeasonEndDate key='seasonEnd' endDate={seasonEnd} /> : null,
+    // The season strip names the season itself.
+    season && !showSeasonStrip ? <span key='season'>{season.name}</span> : null,
     <span key='players'>
       {t('ladder.playerCount', '{{total}} players', { total: rankingsData.totalCount })}
     </span>,
@@ -592,54 +594,59 @@ export function Ladder({ matchmakingType: routeType, seasonId }: LadderProps) {
       )}
       <LadderContentColumn>
         <ContentHeader>
-          <ModeHeading>
-            <ModeTitle>{matchmakingTypeToLabel(matchmakingType, t)}</ModeTitle>
-            <ModeSubtitle>
-              {subtitleSegments.flatMap((segment, i) => (i > 0 ? [' · ', segment] : [segment]))}
-            </ModeSubtitle>
-          </ModeHeading>
-          <HeaderSpacer />
-          <HeaderSearchInput
-            ref={searchInputRef}
-            searchQuery={searchQuery}
-            onSearchChange={onSearchChange}
-          />
-          <DivisionSelect
-            dense={true}
-            label={t('ladder.division', 'Division')}
-            value={(filteredDivision || 'all') as DivisionFilter}
-            onChange={setFilteredDivision}
-            allowErrors={false}>
-            <SelectOption value={DivisionFilter.All} text={t('ladder.divisionGroup.all', 'All')} />
-            <SelectOption
-              value={DivisionFilter.Champion}
-              text={t('ladder.divisionGroup.champion', 'Champion')}
+          <HeaderRow>
+            <ModeHeading>
+              <ModeTitle>{matchmakingTypeToLabel(matchmakingType, t)}</ModeTitle>
+              <ModeSubtitle>
+                {subtitleSegments.flatMap((segment, i) => (i > 0 ? [' · ', segment] : [segment]))}
+              </ModeSubtitle>
+            </ModeHeading>
+            <HeaderSpacer />
+            <HeaderSearchInput
+              ref={searchInputRef}
+              searchQuery={searchQuery}
+              onSearchChange={onSearchChange}
             />
-            <SelectOption
-              value={DivisionFilter.Diamond}
-              text={t('ladder.divisionGroup.diamond', 'Diamond')}
-            />
-            <SelectOption
-              value={DivisionFilter.Platinum}
-              text={t('ladder.divisionGroup.platinum', 'Platinum')}
-            />
-            <SelectOption
-              value={DivisionFilter.Gold}
-              text={t('ladder.divisionGroup.gold', 'Gold')}
-            />
-            <SelectOption
-              value={DivisionFilter.Silver}
-              text={t('ladder.divisionGroup.silver', 'Silver')}
-            />
-            <SelectOption
-              value={DivisionFilter.Bronze}
-              text={t('ladder.divisionGroup.bronze', 'Bronze')}
-            />
-            <SelectOption
-              value={DivisionFilter.Unrated}
-              text={t('ladder.divisionGroup.unrated', 'Unrated')}
-            />
-          </DivisionSelect>
+            <DivisionSelect
+              dense={true}
+              label={t('ladder.division', 'Division')}
+              value={(filteredDivision || 'all') as DivisionFilter}
+              onChange={setFilteredDivision}
+              allowErrors={false}>
+              <SelectOption
+                value={DivisionFilter.All}
+                text={t('ladder.divisionGroup.all', 'All')}
+              />
+              <SelectOption
+                value={DivisionFilter.Champion}
+                text={t('ladder.divisionGroup.champion', 'Champion')}
+              />
+              <SelectOption
+                value={DivisionFilter.Diamond}
+                text={t('ladder.divisionGroup.diamond', 'Diamond')}
+              />
+              <SelectOption
+                value={DivisionFilter.Platinum}
+                text={t('ladder.divisionGroup.platinum', 'Platinum')}
+              />
+              <SelectOption
+                value={DivisionFilter.Gold}
+                text={t('ladder.divisionGroup.gold', 'Gold')}
+              />
+              <SelectOption
+                value={DivisionFilter.Silver}
+                text={t('ladder.divisionGroup.silver', 'Silver')}
+              />
+              <SelectOption
+                value={DivisionFilter.Bronze}
+                text={t('ladder.divisionGroup.bronze', 'Bronze')}
+              />
+              <SelectOption
+                value={DivisionFilter.Unrated}
+                text={t('ladder.divisionGroup.unrated', 'Unrated')}
+              />
+            </DivisionSelect>
+          </HeaderRow>
           <ScrollDivider $show={!isAtTop} $showAt='bottom' />
         </ContentHeader>
         <ContentBody>
@@ -653,6 +660,15 @@ export function Ladder({ matchmakingType: routeType, seasonId }: LadderProps) {
               filteredDivision={(filteredDivision || 'all') as DivisionFilter}
               selfUserId={selfUser?.id}
               topNode={topNode}
+              seasonStrip={
+                showSeasonStrip ? (
+                  <SeasonStrip
+                    name={season.name}
+                    startDate={season.startDate}
+                    endDate={seasonEnd}
+                  />
+                ) : undefined
+              }
               bottomNode={bottomNode}
             />
           ) : (
@@ -734,6 +750,15 @@ const TableContainer = styled.div`
   @container ladder-content (width < ${NARROW_LAYOUT_BELOW_PX}px) {
     padding: 0 0 16px 16px;
   }
+`
+
+/**
+ * Holds the season strip at the top of the rankings' scrolling content. The space under the strip
+ * is padding rather than a margin so that it adds to the podium's top margin instead of collapsing
+ * into it.
+ */
+const SeasonStripArea = styled.div`
+  padding-bottom: 12px;
 `
 
 const Podium = styled.div`
@@ -1256,6 +1281,8 @@ export interface LadderTableProps {
   filteredDivision: DivisionFilter
   selfUserId?: SbUserId
   topNode?: React.ReactNode
+  /** Content shown at the top of the scrolling area, above the podium and the table. */
+  seasonStrip?: React.ReactNode
   bottomNode?: React.ReactNode
 }
 
@@ -1277,6 +1304,7 @@ export function LadderTable(props: LadderTableProps) {
     filteredDivision,
     selfUserId,
     topNode,
+    seasonStrip,
     bottomNode,
   } = props
   const [isHeaderUnstuck, , topHeaderNode, bottomHeaderNode] = useScrollIndicatorState({
@@ -1412,6 +1440,7 @@ export function LadderTable(props: LadderTableProps) {
     <>
       <TableContainer ref={setContainerElem}>
         {topNode}
+        {seasonStrip ? <SeasonStripArea>{seasonStrip}</SeasonStripArea> : null}
         {showPodium && players ? (
           <Podium>
             <SpotlightPlayer

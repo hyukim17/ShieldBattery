@@ -31,6 +31,8 @@ use crate::bw_scr::replay_playback::{PlaybackState, ReplayCommand};
 use crate::bw_scr::scr;
 use crate::bw_scr::stat_txt::StatTxt;
 use crate::bw_scr::{BwCursorType, DialogList, console, dialog_hook, hotkey_presses};
+use crate::first_person::track::MouseButton;
+use crate::game_thread;
 use crate::netcode_v2::{self, DisconnectStatus, LoadingConnectivity, NetStatsStatus};
 
 pub use self::alliances::AllianceRules;
@@ -38,6 +40,11 @@ use self::alliances::AlliancesState;
 use self::chat_history::ChatHistoryCache;
 use self::production::ProductionState;
 use self::stats::ObserverViewCache;
+
+pub use self::first_person::{
+    FirstPersonView, PerspectiveFrame, PerspectiveVision, PlayerViewOutline, RecordedPerspective,
+    ViewEdges, ViewOverGame,
+};
 
 // The overlay's fonts, colours, and disconnect presentation live in the host-compilable `overlay-ui`
 // crate; re-exported here so the DLL's other overlays keep referring to them by the same paths.
@@ -47,6 +54,7 @@ mod alliances;
 mod chat_history;
 mod disconnect;
 mod end_card;
+mod first_person;
 mod loading_screen;
 mod netstat;
 pub mod options;
@@ -130,6 +138,9 @@ pub struct OverlayState {
     replay_ui_values: ReplayUiValues,
     player_vision_was_auto_disabled: [bool; 8],
     replay_start_handled: bool,
+    /// Whether the replay's request to start spoiler-free has been looked at. Latches once the
+    /// game's setup is known, so it is applied at most once and never over a later reveal.
+    spoiler_free_launch_applied: bool,
     draw_layer: u16,
     dialog_debug_inspect_children: bool,
     was_loading: bool,
@@ -153,6 +164,14 @@ pub struct OverlayState {
     /// character, so a number key recalls the game's own group on top of the one the shell
     /// selected unless the character is swallowed with the press.
     shell_held_keys: Vec<u16>,
+    /// The perspective, as an index of the replay's tracks, that the viewer changed the vision by
+    /// hand under. Its player's vision stays out of the way for as long as it is the one shown.
+    perspective_vision_kept: Option<usize>,
+    /// The cursor sprites drawn for a replay player, loaded the first time one is drawn.
+    first_person_cursors: Option<egui::TextureHandle>,
+    /// The selection tile the followed player's cursor was last drawn on; see
+    /// [`first_person::HeldSlotCursor`].
+    first_person_held_slot: Option<first_person::HeldSlotCursor>,
 }
 
 /// Which physical key a key or character message is about, extended keys apart from the rest.
@@ -194,6 +213,13 @@ struct ReplayUiValues {
 struct OutState {
     replay_visions: u8,
     show_entire_map: bool,
+    /// Whether the viewer changed the vision by hand this frame, which the overlay's own
+    /// changes to the fields above don't count as.
+    viewer_changed_vision: bool,
+    /// The players whose vision the overlay turned off this frame on its guess that they only
+    /// watch, and the ones it turned back on as they got units, a bit per player.
+    guessed_vision_off: u8,
+    guessed_vision_on: u8,
     select_unit: Option<Unit>,
     // true => show, false => hide
     show_hide_control: Option<(Control, bool)>,
@@ -226,6 +252,13 @@ pub struct StepOutput {
     pub behind_minimap: Option<(Rect, Vec<egui::ClippedPrimitive>)>,
     pub replay_visions: u8,
     pub show_entire_map: bool,
+    /// What the shown perspective asks of a replay's vision, over the two fields above.
+    pub perspective_vision: PerspectiveVision,
+    /// The players whose vision the overlay turned off this frame on its guess that they only
+    /// watch, and the ones it turned back on as they got units, a bit per player. Both are in
+    /// `replay_visions` already, where a perspective's vision being shown can hide them.
+    pub guessed_vision_off: u8,
+    pub guessed_vision_on: u8,
     pub select_unit: Option<Unit>,
     // true => show, false => hide
     pub show_hide_control: Option<(Control, bool)>,
@@ -452,6 +485,15 @@ impl MinimapMap {
         })
     }
 
+    /// Where on the screen the minimap shows the place `map` of the map, in map pixels. A place
+    /// off the map is as far off the minimap.
+    fn screen_point(&self, map: (f32, f32)) -> Pos2 {
+        egui::pos2(
+            self.area.left() + map.0 / self.map_width as f32 * self.area.width(),
+            self.area.top() + map.1 / self.map_height as f32 * self.area.height(),
+        )
+    }
+
     /// The place on the map the minimap shows at `point` of the screen, kept to the map.
     fn map_point(&self, point: Pos2) -> bw::Point {
         let across = |at: f32, from: f32, to: f32, span: u32| {
@@ -538,6 +580,15 @@ fn load_dynamic_fonts() -> overlay_ui::DynamicFonts {
     overlay_ui::load_dynamic_fonts(&directory.join(overlay_ui::fonts::DYNAMIC_FONT_DIR))
 }
 
+/// The screen the overlay is laid out on this frame.
+#[derive(Copy, Clone, Debug)]
+pub struct OverlayScreen {
+    /// Its size in pixels.
+    pub size: (u32, u32),
+    /// How many of those pixels a point covers (see `overlay_ui::kit::pixels::pixels_per_point`).
+    pub pixels_per_point: f32,
+}
+
 /// The draw layer the overlay is drawn at.
 ///
 /// Above every layer SC:R draws, including the final pass that scales its UI render target onto the
@@ -554,9 +605,6 @@ pub const OVERLAY_DRAW_LAYER: u16 = 0x6100;
 /// cursor goes straight to the backbuffer over it. Below 0x8000, which the game's sort reads as
 /// negative.
 pub const SOFTWARE_CURSOR_DRAW_LAYER: u16 = OVERLAY_DRAW_LAYER + 0x100;
-
-/// The id of the control in BW's minimap dialog that the map itself is drawn in.
-const MINIMAP_MAP_CONTROL: i16 = 1;
 
 impl OverlayState {
     pub fn new() -> OverlayState {
@@ -584,6 +632,9 @@ impl OverlayState {
             out_state: OutState {
                 replay_visions: 0,
                 show_entire_map: false,
+                viewer_changed_vision: false,
+                guessed_vision_off: 0,
+                guessed_vision_on: 0,
                 select_unit: None,
                 show_hide_control: None,
                 show_hide_graphic_layer: None,
@@ -607,6 +658,7 @@ impl OverlayState {
             },
             player_vision_was_auto_disabled: [false; 8],
             replay_start_handled: false,
+            spoiler_free_launch_applied: false,
             draw_layer: OVERLAY_DRAW_LAYER,
             dialog_debug_inspect_children: false,
             was_loading: false,
@@ -619,6 +671,9 @@ impl OverlayState {
             show_debug_ui: cfg!(debug_assertions)
                 && !std::env::var("SB_HIDE_DEBUG_UI").is_ok_and(|x| x == "1"),
             shell_held_keys: Vec::new(),
+            perspective_vision_kept: None,
+            first_person_cursors: None,
+            first_person_held_slot: None,
             chat_history: None,
             observer_view: None,
             alliances: AlliancesState::default(),
@@ -650,7 +705,7 @@ impl OverlayState {
         bw: &BwVars,
         apm: Option<&ApmStats>,
         game_stats: Option<&GameStats>,
-        screen_size: (u32, u32),
+        screen: OverlayScreen,
         setup_info: Option<&GameSetupInfo>,
         disconnect_status: &DisconnectStatus,
         net_stats: Option<&NetStatsStatus>,
@@ -662,11 +717,18 @@ impl OverlayState {
         options: &Mutex<OptionsView>,
         option_lists: &Mutex<Arc<OptionsLists>>,
         observer_panels: &Mutex<Option<PanelPrefs>>,
+        perspectives: Option<&PerspectiveFrame>,
     ) -> StepOutput {
         self.mouse_scaling = options.lock().mouse_scaling_on;
         if let Some(panels) = observer_panels.lock().take() {
             self.shell.set_panel_prefs(panels);
             self.saved_observer_panels = Some(panels);
+        }
+        if !self.spoiler_free_launch_applied && setup_info.is_some() {
+            self.spoiler_free_launch_applied = true;
+            if game_thread::replay_starts_spoiler_free() {
+                self.shell.start_spoiler_free();
+            }
         }
         // BW seems to use different render target sizes depending on SD/HD/4k
         // sprites; with 1280x960 for SD, 1920x1080 for lowres HD, and
@@ -675,10 +737,13 @@ impl OverlayState {
         // render target and other times 1706x960 on HD with 1080p screen?
         // And 3412x1920 when forcing 4k assets..
         //
-        // The overlay is at most 1080 points tall, at a higher pixel density on a taller target,
-        // and scaled down further on a target narrower than 16:10 (see `pixels_per_point`).
-        let pixels_per_point =
-            overlay_ui::kit::pixels::pixels_per_point(screen_size.0 as f32, screen_size.1 as f32);
+        // The overlay is laid out on the same number of points on every wide target past a certain
+        // height, at a higher pixel density on a taller one, and scaled down on a target narrower
+        // than 16:10, then scaled by the player's size setting (see `pixels_per_point`).
+        let OverlayScreen {
+            size: screen_size,
+            pixels_per_point,
+        } = screen;
         self.ctx.set_pixels_per_point(pixels_per_point);
 
         // This exists for the weird 3412x1920 render target, since
@@ -705,8 +770,10 @@ impl OverlayState {
         let screen_size_changed = self.screen_size != screen_size;
         if screen_size_changed {
             debug!(
-                "Overlay screen is {}x{} points at {pixels_per_point} pixels per point",
-                screen_size.0, screen_size.1
+                "Overlay screen is {}x{} points at {pixels_per_point} pixels per point (size {}%)",
+                screen_size.0,
+                screen_size.1,
+                options.lock().overlay_size,
             );
         }
         self.screen_size = screen_size;
@@ -759,6 +826,9 @@ impl OverlayState {
         self.out_state = OutState {
             replay_visions: bw.replay_visions,
             show_entire_map: bw.show_entire_map,
+            viewer_changed_vision: false,
+            guessed_vision_off: 0,
+            guessed_vision_on: 0,
             select_unit: None,
             show_hide_control: None,
             show_hide_graphic_layer: None,
@@ -898,6 +968,7 @@ impl OverlayState {
                 self.shell.panel_prefs(),
                 matchup,
                 production,
+                perspectives.map(PerspectiveFrame::controls_view),
             )
         });
         // Built for every frame of a replay whether or not the plate is on screen: the playback
@@ -973,6 +1044,25 @@ impl OverlayState {
                         capture_mouse_scroll: hit.captures_scroll,
                     });
                 }
+                if let Some(perspectives) = perspectives {
+                    self.add_player_view_outlines(
+                        &perspectives.outlines,
+                        perspectives.render_size,
+                        bw.map_size,
+                        &frame_output.panel_rects,
+                        &ctx,
+                    );
+                    if let Some(view) = &perspectives.view {
+                        self.add_first_person_view(
+                            view,
+                            perspectives.render_size,
+                            bw.map_size,
+                            &frame_output.selection_tiles,
+                            &frame_output.panel_rects,
+                            &ctx,
+                        );
+                    }
+                }
                 if self.show_debug_ui {
                     self.add_debug_ui(bw, &ctx);
                 }
@@ -1015,8 +1105,13 @@ impl OverlayState {
                 intent => self.execute_intent(bw, intent, &mut replay_commands),
             }
         }
+        // After the intents, one of which may have just chosen the perspective or the vision.
+        let perspective_vision = match perspectives {
+            Some(perspectives) => self.perspective_vision(bw, &perspectives.recorded),
+            None => PerspectiveVision::Off,
+        };
         self.let_out_look_at(bw.game.frame_count());
-        let prefs = *self.shell.panel_prefs();
+        let prefs = self.shell.panel_prefs_to_save();
         let observer_panels_changed = (self.saved_observer_panels != Some(prefs)).then(|| {
             self.saved_observer_panels = Some(prefs);
             prefs
@@ -1044,6 +1139,9 @@ impl OverlayState {
             behind_minimap,
             replay_visions: self.out_state.replay_visions,
             show_entire_map: self.out_state.show_entire_map,
+            perspective_vision,
+            guessed_vision_off: self.out_state.guessed_vision_off,
+            guessed_vision_on: self.out_state.guessed_vision_on,
             select_unit: self.out_state.select_unit,
             show_hide_control: self.out_state.show_hide_control,
             show_hide_graphic_layer: self.out_state.show_hide_graphic_layer,
@@ -1147,7 +1245,7 @@ impl OverlayState {
         }
         // The map is drawn in a control of its own, inset from the dialog's edges: with the console
         // art hidden, the dialog's margin around it is see-through, so the square is the control's.
-        if let Some(map) = dialog.child_by_id(MINIMAP_MAP_CONTROL) {
+        if let Some(map) = dialog.child_by_id(console::MINIMAP_MAP_CONTROL) {
             let area = map.screen_coords();
             let min = self.bw_dialog_point_to_egui(area.left, area.top);
             let max = self.bw_dialog_point_to_egui(area.right, area.bottom);
@@ -1334,6 +1432,7 @@ impl OverlayState {
                 if !player_has_units(bw, i) && !bw.is_shared_control {
                     let mask = 1 << i;
                     self.out_state.replay_visions &= !mask;
+                    self.out_state.guessed_vision_off |= mask;
                     self.player_vision_was_auto_disabled[i as usize] = true;
                 }
             }
@@ -1344,6 +1443,7 @@ impl OverlayState {
                 if self.player_vision_was_auto_disabled[i as usize] && player_has_units(bw, i) {
                     let mask = 1 << i;
                     self.out_state.replay_visions |= mask;
+                    self.out_state.guessed_vision_on |= mask;
                     self.player_vision_was_auto_disabled[i as usize] = false;
                 }
             }
@@ -1448,6 +1548,7 @@ impl OverlayState {
             Intent::SetShowEntireMap(show) => {
                 if bw.is_replay_or_obs {
                     self.out_state.show_entire_map = show;
+                    self.out_state.viewer_changed_vision = true;
                 }
             }
             Intent::SelectProduction { player_id, item } => {
@@ -1474,6 +1575,12 @@ impl OverlayState {
                 self.narrow_selection(bw, |selected| of_same_kind(selected, index, unit_kind))
             }
             Intent::ClearSelection => self.out_state.clear_selection = true,
+            Intent::ShowPerspective(track) => {
+                crate::first_person::show_perspective(track.map(usize::from))
+            }
+            Intent::CyclePerspective { forward } => crate::first_person::next_perspective(forward),
+            Intent::SetPerspectiveCamera(show) => crate::first_person::set_show_camera(show),
+            Intent::SetPerspectiveActions(show) => crate::first_person::set_show_actions(show),
             Intent::FollowSelectedUnit(index) => {
                 self.out_state.follow_unit =
                     bw.client_selection.iter().flatten().nth(index).copied();
@@ -1559,6 +1666,10 @@ impl OverlayState {
         } else {
             self.out_state.replay_visions |= mask;
         }
+        self.out_state.viewer_changed_vision = true;
+        // And it outranks a guess made this same frame about anyone it moved.
+        self.out_state.guessed_vision_off &= !mask;
+        self.out_state.guessed_vision_on &= !mask;
         // Asking for a player's vision by hand outranks the guess made at the replay's start that
         // they were an observer, so the guess is not made about them again.
         if let Some(auto_disabled) = self
@@ -1705,15 +1816,32 @@ impl OverlayState {
                     }
                     None
                 }
+                WM_MBUTTONDOWN | WM_MBUTTONUP => {
+                    let pressed = msg == WM_MBUTTONDOWN;
+                    crate::first_person::viewer_used_mouse();
+                    crate::first_person::set_viewer_middle_down(pressed);
+                    crate::first_person::record_button(MouseButton::Middle, pressed);
+                    None
+                }
+                WM_ACTIVATEAPP => {
+                    crate::first_person::record_focus(wparam != 0);
+                    None
+                }
                 WM_MOUSEMOVE => {
                     let x = lparam as i16;
                     let y = (lparam >> 16) as i16;
+                    // Windows also sends this without the mouse moving, e.g. when the cursor is
+                    // changed or confined, which mustn't count as the viewer using their mouse.
+                    if (x, y) != self.last_mouse_pos.0 {
+                        crate::first_person::viewer_used_mouse();
+                    }
                     let pos = self.window_pos_to_egui(x as i32, y as i32);
                     self.last_mouse_pos = ((x, y), pos);
                     self.events.push(Event::PointerMoved(pos));
                     None
                 }
                 WM_LBUTTONDOWN | WM_LBUTTONUP | WM_RBUTTONDOWN | WM_RBUTTONUP => {
+                    crate::first_person::viewer_used_mouse();
                     let (button, button_idx) = match msg {
                         WM_LBUTTONUP | WM_LBUTTONDOWN => (PointerButton::Primary, 0),
                         WM_RBUTTONUP | WM_RBUTTONDOWN => (PointerButton::Secondary, 1),
@@ -1743,6 +1871,13 @@ impl OverlayState {
                         if pressed && deliver && button == PointerButton::Primary {
                             self.shell.game_took_primary_press(pos);
                         }
+                        if deliver {
+                            let button = match button_idx {
+                                0 => MouseButton::Left,
+                                _ => MouseButton::Right,
+                            };
+                            crate::first_person::record_button(button, pressed);
+                        }
                         return if deliver { None } else { Some(0) };
                     }
                     self.bw_mouse_down[button_idx] = false;
@@ -1766,6 +1901,7 @@ impl OverlayState {
                     Some(0)
                 }
                 WM_MOUSEWHEEL => {
+                    crate::first_person::viewer_used_mouse();
                     let x = lparam as i16;
                     let y = (lparam >> 16) as i16;
                     let mut point = POINT {
@@ -2294,14 +2430,7 @@ unsafe fn matchup_player_view(
 ) -> MatchupPlayerView {
     unsafe {
         let game = bw.game;
-        let race = stats::player_race(bw, player_id);
-        // Supply is counted internally at twice what the game shows, because a zergling costs half
-        // of one, so what is used rounds up and what is available divides evenly.
-        let supply_used = game.supply_used(player_id, race.0).wrapping_add(1) / 2;
-        let supply_max = game
-            .supply_provided(player_id, race.0)
-            .min(game.supply_max(player_id, race.0))
-            / 2;
+        let supply = game_stats::supply(game, player_id);
         let color = bw::player_color(
             game,
             bw.main_palette,
@@ -2318,13 +2447,13 @@ unsafe fn matchup_player_view(
             team,
             name: name.into_owned(),
             color: Color32::from_rgb(color[0], color[1], color[2]),
-            race: race.1,
+            race: stats::player_race(bw, player_id),
             random,
             vision: has_player_vision(bw, player_id),
             minerals: game.minerals(player_id),
             gas: game.gas(player_id),
-            supply_used,
-            supply_max,
+            supply_used: supply.used,
+            supply_max: supply.max,
             // Every race's worker is counted, since a dark archon can take another race's.
             workers: [bw_dat::unit::SCV, bw_dat::unit::PROBE, bw_dat::unit::DRONE]
                 .into_iter()
@@ -2537,6 +2666,11 @@ mod tests {
         // A quarter of the way down the control is a quarter of the way down the map.
         let point = minimap.map_point(pos2(138.0, 532.0));
         assert_eq!((point.x, point.y), (2048, 512));
+        // And back: a place on the map is where the control shows it, off the control for a
+        // place off the map.
+        assert_eq!(minimap.screen_point((2048.0, 512.0)), pos2(138.0, 532.0));
+        assert_eq!(minimap.screen_point((4096.0, 2048.0)), pos2(266.0, 628.0));
+        assert_eq!(minimap.screen_point((-64.0, 2112.0)), pos2(6.0, 632.0));
         // The square a dialog without that control leaves has the map fitted into it.
         let square = MinimapPlace {
             rect: egui::Rect::from_min_size(pos2(10.0, 500.0), egui::vec2(200.0, 200.0)),

@@ -79,7 +79,7 @@ conspicuously plain. Offline renders include one pseudolocale pass per translate
 | Module         | What lives there                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 | -------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `kit::theme`   | Every token: colors per tier, text colors, player colors, spacing, radii, hit targets, motion durations, interaction overlays. One unit of the design is one egui point, so these are plain point values — never scale them again.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
-| `kit::text`    | The type styles (`dialog_title`, `panel_title`, `numeral`, `numeral_strong`, `player_name`, `body`, `column_label`, `button_label`) as `TextSpec`s that hand out a `TextFormat`, a `LayoutJob` or a laid-out galley. `caps` uppercases only what has a case, so Korean and Chinese labels stay as written. Nothing renders below 11 points. `bw_chat_colors` is BW's inline color-code table and `bw_colored_job` lays text out through it.                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| `kit::text`    | The type styles (`dialog_title`, `panel_title`, `numeral`, `numeral_strong`, `player_name`, `body`, `column_label`, `value_label`, `button_label`) as `TextSpec`s that hand out a `TextFormat`, a `LayoutJob` or a laid-out galley. A galley carries its color: `paint` draws it in the colors it was laid out in, and `paint_tinted` draws every letter in one color, for a color settled only after the text is measured. `caps` uppercases only what has a case, so Korean and Chinese labels stay as written. Nothing renders below 11 points. `bw_chat_colors` is BW's inline color-code table and `bw_colored_job` lays text out through it.                                                                                                                                                                                                               |
 | `kit::tiers`   | The three surfaces: `tier0_panel` (ambient), `tier1_panel` (gradient, bevel, parameterised corners), `tier2_dialog` (scrim, double stroke, glow, inset shadow), plus the `gradient_round_rect` and chrome shapes they are built from. A dialog is a stack of bands rather than one padded box — `dialog_header` (ruled off below it), `dialog_body` and `dialog_footer` — so every dialog wears the same padding, and `dialog_content_width` / `dialog_outer_width` convert between the chrome and the room inside it. `dialog_title` paints the glowing title wherever the caller's layout puts it.                                                                                                                                                                                                                                                             |
 | `kit::motion`  | `enter_exit` / `presence_area` (150 ms fade and slide, `None` once a surface is gone; `presence_area_from_top` for a surface hung from the top edge) and the pulse phase.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 | `kit::widgets` | Buttons (`Tier1`, `Tier2`, `Tier2Primary`, `Ghost`), `plate_button` with its `ButtonPlate` (the double-rect button a modal's stack of choices is built from: primary, standard, quiet, destructive, destructive-lit, locked), `chip_button`, `hold_to_confirm`, `segmented`, `tab_strip` (with `tab_strip_width` for a caller reserving room for one), `switch`, `slider`, `scrub_track`, `kbd`, `panel_header`, `stat_row`, `tag` / `tag_sized` / `tag_exact`, `status_dot`, `pulsing_dots`, `centered_paragraph`, `line_plot`, `sparkline`, `progress_bar`, `share_bar`, `paint_resource_glyph` (the mineral / gas / supply glyphs, drawn from paths so they render in a host that cannot reach BW's icon atlases), and `set_disabled`. Each takes a `&mut Ui`, allocates its own space and paints itself from the theme. The `_exact` and `_sized` variants are for cells in a fixed layout, which must not resize with what they hold. |
@@ -171,7 +171,8 @@ replay plate's corner whether or not the plate is up: the bottom-right corner st
 plate or a streamer's camera, and the selection panel never moves as the plate comes and goes. The
 selection panel keeps the band's far end, and the column of production stood on control groups
 keeps to the minimap: next to it on the bottom edge where the band has room for the two side by
-side, and on the minimap's frame, lined up with the economy wing over it, where it does not.
+side, and on the minimap's frame, lined up with the economy wing over it, where it does not. The two
+lay their rows out on one grid of tiles, so production's stand straight over the control groups'.
 Without that room control groups fold into two rows of five, which stand on the bottom edge between
 the minimap and the selection panel where they fit there (every 4:3 screen), and under production
 on the minimap's frame where they do not (a 720p replay). Nothing stands on the selection panel, and the plate keeps its corner on every screen. Every one of those offsets is animated rather than assigned, so
@@ -210,7 +211,7 @@ ten number keys, in the order a keyboard reads them, each slot carrying its digi
 whatever the group is mostly made of and how many units are in it, folded into two rows of five
 on a screen without room for the row. All ten are drawn whether or not
 there is anything on them, because a row that only showed the groups a player happens to have would
-move its slots every time one was made or lost; an empty slot and a group nobody has recalled in a
+move its slots every time one was made or lost; an empty slot and a key nobody has used in a
 minute are both drawn dim, which is what the panel is read for. The **selection panel** stands at the
 far end of the bottom edge, and is the game console's own selection with nothing else of the console
 around it. It draws whichever reading the selection is: several units are the console's own twelve
@@ -257,12 +258,14 @@ panel built later cannot be left without a key on it.
 The DLL fills the wings from `game_stats.rs`, a sampler that runs inside BW's own simulation step
 once per second of game time and keeps two hours of per-player history, a timeline of what changed
 between two samples, and what each player has on their number keys — read out of the game's own
-table of unique unit ids, so a group's count is what recalling it would actually select, and stamped
-stale from the frame the game last wrote the group on. It lives there rather than in the draw path because a replay seeking
-backwards re-runs every frame at full speed with nothing drawn: a sampler that only saw drawn frames
-would come back to a game it had missed most of. The preview has no game, so its wings come from the
-fake game's own measurements evaluated backwards over the clock, which keeps an offline render of the
-same second the same image every time.
+table of unique unit ids, so a group's count is what recalling it would actually select, and marked
+stale a minute after its key was last used. A key's uses (binding the selection to it, recalling it,
+adding to it) come from each player's commands as the game runs them, kept by frame like the rest of
+the history. It lives there rather than in the draw path because a replay seeking backwards re-runs
+every frame at full speed with nothing drawn: a sampler that only saw drawn frames would come back to
+a game it had missed most of. The preview has no game, so its wings come from the fake game's own
+measurements evaluated backwards over the clock, which keeps an offline render of the same second
+the same image every time.
 
 **The playback controls** (`playback_controls`) are the one screen that acts on the game rather
 than reporting on it. A host builds its view-model for every frame of a replay, whether or not the
@@ -327,6 +330,7 @@ built leaves the game's own behavior alone.
 | Matchup (Shift: form)                | `E`       | Cycle vision              | `V`     |
 | Minimap                              | `Q`       | Spoiler-free              | `L`     |
 | Dock (Shift: form)                   | `R`       | Selection                 | `W`     |
+| Player view (Shift: back)            | `C`       |                           |         |
 
 **Holding `Alt`** (pressed without Ctrl, which with it is AltGr on many keyboards) brings up the
 **on-screen count** (`observer::on_screen`) for as long as it is held, drawn on the map itself
@@ -407,7 +411,11 @@ matchup between the bar and the compact scoreboard, `R` (or `` ` ``) takes the d
 and off screen while `Shift+R` switches it between its two forms, bringing a hidden dock back in
 the form it went away in, `G` toggles the
 graphs panel like any other panel key while `Shift+G` and `Ctrl+G` step it to the next and previous
-measurement, `N` moves the map-control bar but only while a host is reporting one, and `P`, `U`, `D`, `,`, `.` and `L` drive a replay. `V` is still a binding
+measurement, `N` moves the map-control bar but only while a host is reporting one, `C` asks the host
+to step through the player perspectives it has recorded for the game, replay or live (`Shift+C` the
+other way), but only while it is reporting some, which also gives the minimap's frame a row over its
+header with a dropdown for choosing one and toggles for following its camera and showing its
+selection and clicks, and `P`, `U`, `D`, `,`, `.` and `L` drive a replay. `V` is still a binding
 waiting for its surface. The playback keys are consumed only while a replay's view-model is being
 fed, and `L` only in a replay, so anywhere else they stay the game's. The keycap a panel's title row
 names its key with is a control as well: clicking it puts the panel away as the key does, and the
@@ -424,6 +432,20 @@ for a clear screen, not for a replay's length to be given away; whether the dock
 as the control rail, which is one surface in two forms rather than two panels; and `graph_series`
 and `graph_per_player`, which are what the one graphs panel is currently about rather than panels of
 their own.
+
+**Size.** The overlay is laid out in points, a screen being 972 of them tall
+(`kit::pixels::REFERENCE_HEIGHT`) whatever its resolution, so the overlay keeps its share of it: a
+point is ten ninths of a pixel at 1080p. A shorter screen than that keeps a point to a pixel and has
+fewer of them, and one narrower than 16:10 is scaled down for its width
+(`kit::pixels::pixels_per_point`). The player's size (`OptionsView::overlay_size`, one of
+`kit::pixels::SIZE_PERCENTS`, picked on the options screen or in the app's settings) multiplies
+that, and 100% is the screen's own size exactly. Windows' display scale plays no part: SC:R handles
+DPI itself, so Windows never enlarges it, and the overlay follows the game's pixels rather than the
+desktop's. A size never takes the screen below `kit::pixels::SMALLEST_SCREEN`, 1280x720 points: a
+larger point leaves fewer of them on the screen, and the layout above is made to fit down to a 720p
+screen, the panels that give way doing so as they would on one. A size past what a screen has room
+for draws the same as the largest that has room (`largest_size_percent`), which the options screen
+says in words.
 
 **Native dialog replacements** (`shell::native_dialogs`) are the list of SC:R dialogs the overlay
 stands in for: `TimeOut`, `ChatHistory` and `GameMenu`. A host matches a spawning dialog with
@@ -478,6 +500,7 @@ Pass arguments through the watcher after a `--`, e.g.
 
 | `--lang <tag>`     | With `--render`: renders the translated screens (`PSEUDOLOCALE_PRESETS`) in that language (`es`, `ko`, `ru`, `zh-Hans`) instead of every preset in English. |
 | `--only <text>`    | With `--render`: keeps only the renders whose file name contains `<text>`, for looking at one screen without rendering them all.                          |
+| `--size <percent>` | With `--render`: draws every render at this overlay size, one of `kit::pixels::SIZE_PERCENTS`. File names gain `-size<percent>`.                          |
 
 `--render` and `--smoke` go through a small CPU rasterizer over the tessellated meshes, so they need
 neither a GPU nor a window. File names are `<scenario>-<preset>-<width>x<height>.png`, plus a
@@ -497,8 +520,7 @@ defaults independently, so a file written by an older build still loads.
 - _Resolution_ — 1280x720, 1600x900, 1920x1080, 2560x1440, 3840x2160 (16:9) and 1024x768, 1280x960,
   1600x1200 (4:3).
 - _Scale mode_ — see below.
-- _Compact ramp_ — the design's opt-in denser ramp, which divides the scale by 1.25 so the overlay
-  takes less of a high-resolution screen.
+- _Overlay size_ — the player's size setting, which the options screen also sets.
 - _Show reserve guides_ — outlines the regions BW's own HUD owns and overlays must stay out of: the
   348x348 unit minimap square in the bottom-left corner and the 200 unit console band across the
   rest of the bottom edge. A unit is 1px at 1080p, and the screen is 1080 units tall whatever the
@@ -572,7 +594,7 @@ panel, a tier-1 panel, a tier-2 dialog, every type style with Korean, Simplified
 samples, the color swatches, the plots and bars, a hold-to-confirm with a live readout, and a panel
 with entrance and exit motion — so a change to a token, a face or a widget can be judged against
 everything it touches, at the resolutions the game runs at. Its knobs are the dialog, the disabled
-state, the animated panel, and the emulated screen's compact ramp passed through for comparison.
+state, the animated panel, and the emulated screen's overlay size passed through for comparison.
 
 A status line under the viewport reads out the preset, the resolved `pixels_per_point`, the logical
 screen size in points, the blit scale, whether the overlay's context wants pointer or keyboard input
@@ -580,10 +602,10 @@ this frame, the shell's pointer and keyboard capture, and which modal owns the s
 
 ## Scale modes
 
-The game derives `pixels_per_point` from its render target's pixel height against a 1080-line
-baseline, clamped so it never drops below 1.0 — so one point is one design unit and the overlay
-tracks the display rather than the OS DPI. Both preview modes reproduce that derivation and differ
-only in which pixel height they feed it:
+The game derives `pixels_per_point` from its render target's size, so that one point is one design
+unit and the overlay tracks the display rather than the OS DPI, and multiplies it by the overlay
+size (see **Size**). Both preview modes reproduce that derivation and differ only in which pixel
+height they feed it:
 
 - **match window** (default) takes the on-screen viewport's own physical pixel height, so every
   glyph is rasterized once at exactly the size it is displayed at and the blit is a 1:1 pixel copy.

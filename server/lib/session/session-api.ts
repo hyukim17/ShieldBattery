@@ -18,7 +18,7 @@ import {
 } from '../../../common/users/client-proof'
 import { SelfUser, toSelfUserJson } from '../../../common/users/sb-user'
 import { ClientSessionInfo, SessionClientClass } from '../../../common/users/session'
-import { UserErrorCode } from '../../../common/users/user-network'
+import { AccountBannedErrorData, UserErrorCode } from '../../../common/users/user-network'
 import { makeErrorConverterMiddleware } from '../errors/coded-error'
 import { asHttpError } from '../errors/error-with-payload'
 import { httpApi, httpBeforeAll } from '../http/http-api'
@@ -28,6 +28,11 @@ import { isElectronClient } from '../network/electron-clients'
 import createThrottle from '../throttle/create-throttle'
 import throttleMiddleware, { throttleByIp } from '../throttle/middleware'
 import { Clock } from '../time/clock'
+import {
+  AccountDeletionService,
+  DeletionLoginCheck,
+  sessionRefusedError,
+} from '../users/account-deletion-service'
 import { isUserBanned, retrieveBanHistory } from '../users/ban-models'
 import { clientAttestationFailed, isClientAttestationFailure } from '../users/client-attestation'
 import { ClientIdentifierString, joiClientIdentifiers } from '../users/client-ids'
@@ -70,6 +75,8 @@ interface LogInRequestBody {
   attemptId?: string
   proof?: ClientProof
   developmentClient?: boolean
+  /** Cancels the account's pending deletion, if it has one, which is required to log in to it. */
+  cancelDeletion?: boolean
 }
 
 const joiClientProof = () =>
@@ -108,7 +115,16 @@ export class SessionApi {
     private loginAttestation: LoginAttestationService,
     private socketAdmission: SocketAdmission,
     private clock: Clock,
+    private accountDeletionService: AccountDeletionService,
   ) {}
+
+  /** Counts and refuses a login to an account whose deletion doesn't allow one. */
+  private rejectLoginForDeletion(check: Exclude<DeletionLoginCheck, { kind: 'allowed' }>): never {
+    this.loginAttemptsTotalMetric
+      .labels(check.kind === 'pending' ? 'pending_deletion' : 'invalid_credentials')
+      .inc()
+    throw sessionRefusedError(check)
+  }
 
   @httpGet('/')
   async getCurrentSession(ctx: RouterContext): Promise<ReadonlyDeep<ClientSessionInfo>> {
@@ -167,10 +183,20 @@ export class SessionApi {
         attemptId: Joi.string().uuid(),
         proof: joiClientProof(),
         developmentClient: Joi.boolean(),
+        cancelDeletion: Joi.boolean(),
       }).required(),
     })
 
-    const { username, password, remember, locale, attemptId, proof, developmentClient } = body
+    const {
+      username,
+      password,
+      remember,
+      locale,
+      attemptId,
+      proof,
+      developmentClient,
+      cancelDeletion,
+    } = body
     const electron = isElectronClient(ctx)
     let clientClass: SessionClientClass = electron ? 'app' : 'web'
     if (developmentClient) {
@@ -219,6 +245,14 @@ export class SessionApi {
       await this.userIdentifierManager.upsert(user.id, verifiedIds ?? body.clientIds)
     }
 
+    // Checked only once the credentials are known to be correct, so whether an account is scheduled
+    // for deletion is never revealed to anyone else. It comes before the ban checks so the owner of
+    // a banned account can still cancel its deletion, even though the login is then refused.
+    const deletionCheck = await this.accountDeletionService.checkLogin(user, !!cancelDeletion)
+    if (deletionCheck.kind !== 'allowed') {
+      this.rejectLoginForDeletion(deletionCheck)
+    }
+
     if (await isUserBanned(user.id)) {
       const banHistory = await retrieveBanHistory(user.id, 1)
       const banEntry = banHistory.length ? banHistory[0] : undefined
@@ -226,8 +260,9 @@ export class SessionApi {
       throw new UserApiError(UserErrorCode.AccountBanned, 'This account has been banned', {
         data: {
           reason: banEntry?.reason,
+          reasonKind: banEntry?.reasonKind,
           expiration: Number(banEntry?.endTime),
-        },
+        } satisfies AccountBannedErrorData,
       })
     } else if (await this.userIdentifierManager.banUserIfNeeded(user.id)) {
       // NOTE(tec27): We make sure to do this check *after* checking the account ban only, otherwise
@@ -238,12 +273,23 @@ export class SessionApi {
       throw new UserApiError(UserErrorCode.AccountBanned, 'This account has been banned', {
         data: {
           reason: banEntry?.reason,
+          reasonKind: banEntry?.reasonKind,
           expiration: Number(banEntry?.endTime),
-        },
+        } satisfies AccountBannedErrorData,
       })
     }
 
     await ctx.beginSession(user.id, !!remember, clientClass)
+
+    // A deletion requested from another of the account's sessions ends every session it finds,
+    // which can't include one that is created after it looked. Checking again now that this session
+    // exists closes that gap: either the request found this session and ended it, or its deletion
+    // is visible here.
+    const deletionRecheck = await this.accountDeletionService.checkLogin(user, false)
+    if (deletionRecheck.kind !== 'allowed') {
+      await ctx.deleteSession()
+      this.rejectLoginForDeletion(deletionRecheck)
+    }
     this.loginAttemptsTotalMetric.labels('success').inc()
     user = ctx.session!.user
     await maybeMigrateSignupIp(user.id, ctx.ip)

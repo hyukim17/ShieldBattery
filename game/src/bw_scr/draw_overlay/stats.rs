@@ -15,9 +15,10 @@ use overlay_ui::observer::{
     EconomyPlayerView, EconomyView, GraphGap, GraphGrouping, GraphLineView, GraphSeries,
     GraphsView, MapControlSideView, MapControlView, MatchupPlayerView, MatchupView,
     MilitaryPlayerView, MilitaryView, ObserverView, OnScreenBaseView, OnScreenPlayerView,
-    OnScreenUnitView, OnScreenView, ProductionIcon, ProductionView, RaceView, ResourcesLeftView,
-    SelectedUnitView, SelectionView, StatusColor, TeamCardPlayerView, TeamCardTotalsView,
-    TeamCardView, TeamCardsView, TimelineEventView, TimelineView, UnitStatusView, WorkerJob,
+    OnScreenUnitView, OnScreenView, PerspectiveView, ProductionIcon, ProductionView, RaceView,
+    ResourcesLeftView, SelectedUnitView, SelectionView, StatusColor, TeamCardPlayerView,
+    TeamCardTotalsView, TeamCardView, TeamCardsView, TimelineEventView, TimelineView,
+    UnitStatusView, WorkerJob,
 };
 use overlay_ui::playback_controls;
 use overlay_ui::shell::PanelPrefs;
@@ -81,7 +82,7 @@ fn stats_player(bw: &BwVars, team: u8, player_id: u8) -> StatsPlayer {
         name: player_name(bw, player_id),
         color: player_color(bw, player_id),
         vision: has_player_vision(bw, player_id),
-        race: player_race(bw, player_id).1,
+        race: player_race(bw, player_id),
     }
 }
 
@@ -649,6 +650,7 @@ impl ObserverViewCache {
         prefs: &PanelPrefs,
         matchup: MatchupView,
         production: ProductionView,
+        perspective: Option<PerspectiveView>,
     ) -> ObserverViewCache {
         let players = stats_players(bw);
         let stats = game_stats.map(|stats| stats.as_of(bw.game.frame_count()));
@@ -678,6 +680,7 @@ impl ObserverViewCache {
                 cache.view.selection = selection;
                 cache.view.map_control = map_control;
                 cache.view.on_screen = on_screen;
+                cache.view.perspective = perspective;
                 if cache.players != players {
                     cache.players = players;
                     cache.economy = None;
@@ -712,6 +715,7 @@ impl ObserverViewCache {
                     selection,
                     map_control,
                     on_screen,
+                    perspective,
                 },
                 players,
                 economy: None,
@@ -1206,6 +1210,7 @@ fn selected_unit_view(
     alone: bool,
 ) -> SelectedUnitView {
     let mut view = carried_unit_view(bw, players, unit);
+    view.kills = with_passenger_kills(bw, unit, view.kills);
     view.production = production::selected_production(unit, bw);
     if alone {
         view.cargo = cargo_views(bw, players, unit);
@@ -1318,6 +1323,31 @@ fn cargo_views(bw: &BwVars, players: &[StatsPlayer], unit: Unit) -> Vec<CarriedU
             room: loaded.id().cargo_space_used(),
         })
         .collect()
+}
+
+/// What a selected unit reads out for kills once the units inside it are counted, given `own`, what
+/// it reads out by itself.
+///
+/// A transport or a bunker kills nothing itself, and its passengers make its kills and keep them, so
+/// it reads out what they have killed between them whenever one of them is a unit that reads out
+/// kills, even while that is none. With no such unit aboard it reads out only what it would alone,
+/// which for an unarmed one is nothing: nothing in it can kill.
+fn with_passenger_kills(bw: &BwVars, unit: Unit, own: Option<u32>) -> Option<u32> {
+    let Some(units) = bw.units.as_ref() else {
+        return own;
+    };
+    if !carries_units(bw.game, unit) {
+        return own;
+    }
+    let carried = unit
+        .loaded_units(units)
+        .filter(|loaded| reads_out_kills(loaded.id()))
+        .map(|loaded| loaded.kills())
+        .reduce(u32::saturating_add);
+    match carried {
+        Some(carried) => Some(own.unwrap_or(0).saturating_add(carried)),
+        None => own,
+    }
 }
 
 /// Whether this unit is one that holds other units inside it.
@@ -1436,9 +1466,10 @@ fn lifetime_energy(unit: Unit) -> Option<(u32, u32)> {
 /// The game counts kills for everything, a building's too though its console reads none out.
 /// Anything with a weapon reads its count out, whatever else it is, and units.dat is read as it
 /// stands, so a unit a map has armed is one of them. Without a weapon, a building kills nothing,
-/// and neither does a transport, whose passengers make its kills and keep them, a resource, or a
-/// unit with nothing to kill with (see [`never_kills`]); any other unit reads out its count, since
-/// some kill with a spell rather than a weapon.
+/// and neither does a transport, whose passengers make its kills and keep them (a selected one reads
+/// out theirs instead, see [`with_passenger_kills`]), a resource, or a unit with nothing to kill
+/// with (see [`never_kills`]); any other unit reads out its count, since some kill with a spell
+/// rather than a weapon.
 fn reads_out_kills(unit_id: UnitId) -> bool {
     production::unit_weapons(unit_id).next().is_some()
         || !(unit_id.is_building()
@@ -1584,16 +1615,16 @@ pub(super) fn player_color(bw: &BwVars, player_id: u8) -> Color32 {
     Color32::from_rgb(color[0], color[1], color[2])
 }
 
-/// A player's race, as the game counts its supply and as a panel draws it.
-pub(super) fn player_race(bw: &BwVars, player_id: u8) -> (Race, RaceView) {
+/// A player's race, as a panel draws it.
+pub(super) fn player_race(bw: &BwVars, player_id: u8) -> RaceView {
     // SAFETY: the player table is the game's, with a slot for every player id.
     match unsafe { (*bw.players.add(player_id as usize)).race } {
-        0 => (Race::Zerg, RaceView::Zerg),
-        1 => (Race::Terran, RaceView::Terran),
-        2 => (Race::Protoss, RaceView::Protoss),
+        0 => RaceView::Zerg,
+        1 => RaceView::Terran,
+        2 => RaceView::Protoss,
         // A random player's race is resolved before the game starts, so anything else here is a
         // slot whose race the game itself does not know.
-        _ => (Race::Zerg, RaceView::Random),
+        _ => RaceView::Random,
     }
 }
 

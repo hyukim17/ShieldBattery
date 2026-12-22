@@ -173,6 +173,11 @@
       "forgotUsername": "Recover username",
       "logIn": "Log in",
       "password": "Password",
+      "pendingDeletion": {
+        "cancelAndLogIn": "Cancel deletion and log in",
+        "goBack": "Go back",
+        "notice": "This account is scheduled for deletion on {{date}}. Logging in will cancel the deletion and keep the account."
+      },
       "rememberMe": "Remember me",
       "title": "Log in to ShieldBattery",
       "username": "Username"
@@ -204,6 +209,7 @@
       "reporting": {
         "notification": "Your account has been restricted from reporting players."
       },
+      "viewGame": "View game",
       "viewRules": "View rules"
     },
     "sessionRestore": {
@@ -225,6 +231,7 @@
     },
     "userErrorDisplay": {
       "accountBanned": "This account has been banned.<1><0>Reason:</0><1>{{banReason}}</1></1><2>The ban will expire at {{expireTime}}.</2>",
+      "accountPendingDeletion": "This account is scheduled for deletion.",
       "banWithoutReason": "No reason specified",
       "clientSetupRequired": "Please finish setting up StarCraft in Settings, then try creating your account again.",
       "clientUpdateRequired": "A newer version of ShieldBattery is available. Please update it and try again.",
@@ -309,6 +316,7 @@
     "channelList": {
       "browseChannels": "Browse channels",
       "createChannel": "Create channel",
+      "guideLink": "How channels and moderation work",
       "noMatchingChannels": "No matching chat channels.",
       "pageHeadline": "Chat channels",
       "retrievingError": "There was an error retrieving the chat channels."
@@ -635,6 +643,17 @@
     },
     "errors": {
       "messageNotFound": "That message couldn't be found. It may have been deleted."
+    },
+    "explainer": {
+      "actions": "## Kicks, bans, and deleted messages\n\nUse a member’s context menu for **Kick** or **Ban**, or type `/kick <user> [reason]` or `/ban <user> [reason]` in the channel. The same permissions apply to menus and commands.\n\n* A **kick** removes someone from the channel but doesn’t prevent them from joining again. A private channel still requires an invite to rejoin.\n* A **ban** removes someone and prevents them from rejoining until they’re unbanned. People with ban-management authority can review and remove bans in **Channel settings → Users → Banned users**. Unbanning allows someone to join again; it doesn’t automatically add them back.\n* **Delete message** removes a message from the channel for everyone. Use the message’s menu to delete your own text messages or, if you have authority, moderate someone else’s.\n\nA channel kick or ban applies to that channel. It doesn’t by itself restrict someone from playing games or using other channels on ShieldBattery.",
+      "intro": "Channels are spaces to meet other players, find practice partners, and keep your community together. Most channels are run by their members, with an owner and moderators who look after the conversation. Here’s how to join in, run your own channel, and understand who can moderate what.",
+      "joining": "## Finding and creating channels\n\nBrowse or search [Chat channels]({{channelsUrl}}) and choose **Join** to become a member of a public channel. Your joined channels stay in your channel list when you close the app or go offline.\n\nChoose **Create channel** to start a community of your own. You become its owner and can set its description, topic, banner, badge, and privacy. A channel’s description is a good place to explain what it’s for and any community expectations.",
+      "ownership": "## Leaving and transferring ownership\n\nLeaving a channel removes your moderation permissions. Rejoining won’t restore them.\n\nAn owner can hand ownership to another member using **Transfer ownership** in **Channel settings → Users → Permissions**. If the owner leaves instead, ownership passes automatically to a remaining member, prioritizing moderation permissions and then how long they’ve been a member. Choose a successor before leaving if you want to decide who takes over.\n\nWhen the last member leaves a non-official channel, the channel and its message history are permanently deleted. Going offline or closing the app doesn’t count as leaving.",
+      "permissions": "## Giving someone moderation permissions\n\nOpen the channel’s **More actions** menu, then **Channel settings → Users → Permissions**, and select a member. Owners can grant or remove these permissions:\n\n* **Kick:** remove a member from the channel.\n* **Ban:** ban members and manage channel bans.\n* **Edit permissions:** grant or remove moderation permissions for members. This also allows kicking, banning, and managing bans, so give it only to people you trust to appoint other moderators.\n\nAny of these permissions also lets a moderator delete ordinary members’ messages. Channel moderators can’t kick or ban the owner or other moderators, delete their messages, or change another moderator’s permissions. The owner can manage channel moderators; only ShieldBattery staff with channel moderation authority can moderate the owner. Moderation permissions don’t grant access to the channel’s general settings.",
+      "platformRules": "## Channel moderation and platform rules\n\nChannel owners and moderators look after their own communities. Follow the channel’s expectations as well as the [ShieldBattery platform rules]({{rulesUrl}}), which apply in every channel, including private ones.\n\nShieldBattery staff with channel moderation authority can intervene across channels, including moderating owners, renaming channels, and closing or deleting them. Platform enforcement can also include chat, matchmaking, or platform restrictions. A channel owner’s permission doesn’t override the platform rules.",
+      "privacy": "## Public and private channels\n\n**Public channels** appear in the channel browser and can be joined by anyone who isn’t banned from them. Share a channel link to help people find one.\n\n**Private channels** are hidden from the public browser. New members need an invite link to join; an ordinary channel link doesn’t grant access. The owner decides whether other members can create invites. Invite links can have an expiration and a limit on how many people can use them, and the owner can revoke them in **Channel settings → Users → Invite links**. A valid invite doesn’t bypass a channel ban.\n\nPrivate means access is limited, but it doesn’t exempt a channel from platform rules. ShieldBattery staff with channel moderation authority can access and moderate private channels too.",
+      "roles": "## Owners, moderators, and members\n\n* **Members** can chat and delete their own text messages. Joining a channel doesn’t give you authority over other members.\n* **Channel moderators** are members who have been granted at least one moderation permission in that channel. Their badge identifies their role, but their exact tools depend on their permissions.\n* **The owner** controls the channel’s settings, assigns moderation permissions, and can moderate members and channel moderators.\n\nThese roles apply to that channel. Being a channel owner or moderator doesn’t make someone a ShieldBattery staff member. **Official channels** have no member owner and are managed by ShieldBattery staff.",
+      "title": "How channels and moderation work"
     },
     "inviteCard": {
       "invalid": "This invite link is invalid or has expired.",
@@ -1021,6 +1040,7 @@
       "inGame": "In game",
       "liveNow": "Live now",
       "loadFailed": "Couldn't load the user list",
+      "moreMatches": "There may be more matches.",
       "noMatches": "Nobody here matches that name.",
       "offline": "Offline",
       "online": "Online",
@@ -1326,6 +1346,7 @@
     "buttonWatchReplayFrom": "Watch from {{time}}",
     "buttonWatchReplayLoading": "Loading…",
     "chatTranscript": {
+      "appOnly": "The chat transcript is only available in the ShieldBattery app.",
       "copy": "Copy transcript",
       "draftTitle": "Draft",
       "dropped": "<0>{{name}}</0> was dropped",
@@ -1336,7 +1357,9 @@
       "left": "<0>{{name}}</0> left the game",
       "leftText": "{{name}} left the game",
       "loadError": "Failed to load the chat transcript.",
+      "loading": "Loading chat transcript…",
       "noReplays": "No replays were uploaded for this game.",
+      "reportedAt": "Reported at {{time}}",
       "scopeAll": "(ALL)",
       "scopeTeam": "(TEAM)",
       "scopeUnknown": "(?)",
@@ -1356,6 +1379,9 @@
       },
       "detailedResults": "Detailed Individual Results",
       "downloadReplay": "Download replay",
+      "endCause": {
+        "graphicsDeviceLost": "Lost graphics device"
+      },
       "hasReport": "Has Report",
       "network": {
         "address": "Address",
@@ -1632,6 +1658,17 @@
     "pointsHeader": "Points",
     "rankHeader": "Rank",
     "season": "Season",
+    "seasonStrip": {
+      "daysLeft_one": "<number>{{count}}</number> day left",
+      "daysLeft_other": "<number>{{count}}</number> days left",
+      "finalStretch": "Final stretch",
+      "finalStretchBarTooltip": "The final two weeks of the season. The bonus pool stops growing in the last week.",
+      "finalStretchTooltip": "Less than two weeks remain in this season.",
+      "finalWeek": "Final week · Bonus pool frozen",
+      "hoursLeft_one": "<number>{{count}}</number> hour left",
+      "hoursLeft_other": "<number>{{count}}</number> hours left",
+      "week": "Week {{week}} of {{total}}"
+    },
     "updatedText": "Updated: {{timestamp}}",
     "winLossHeader": "Win/loss"
   },
@@ -1731,6 +1768,11 @@
       "confirm": "You will be removed from the leaderboard and forfeit all your league points and stats. You can rejoin before the league ends, starting from zero. Any league ban will still apply.",
       "error": "Could not remove league membership. Please try again.",
       "success": "League left"
+    },
+    "linkCard": {
+      "ended": "Ended {{endDate}}",
+      "title": "League",
+      "view": "View league"
     },
     "list": {
       "acceptingSignups": "Accepting signups",
@@ -2666,8 +2708,10 @@
     "deleteDialogBody": "This news post will be permanently removed. This cannot be undone.",
     "deleteDialogTitle": "Delete \"{{title}}\"?",
     "draft": "Draft",
+    "draftsAndScheduledTitle": "Drafts and scheduled",
     "manageNews": "Manage news",
     "postDeleted": "News post deleted",
+    "scheduled": "Scheduled",
     "seeAll": "See all news",
     "unavailable": "News is unavailable right now."
   },
@@ -2827,7 +2871,7 @@
     "consequences": "Failure to follow these guidelines may result in administrative consequences, including chat, matchmaking, and platform restrictions.",
     "copyLink": "Copy link to the rules",
     "intro": "Welcome to ShieldBattery! We want everyone to enjoy their time on our platform, and to that end, we require adherence to the following community guidelines:",
-    "list": "1. **Play fair.** Cheating is not permitted.\n2. **Respect others.** Refrain from abusive language and behavior, and treat fellow players with dignity.\n3. **Respect the game.** Don’t leave games prematurely.\n4. **Respect your name.** Names that can’t be read or typed by hand, such as barcodes, are not permitted.",
+    "list": "1. **Play fair.** Cheating is not permitted.\n2. **Respect others.** Refrain from abusive language and behavior, and treat fellow players with dignity.\n3. **Respect the game.** Don’t leave games prematurely.\n4. **Respect your name.** Names that can’t be read or typed by hand, such as barcodes, are not permitted.\n5. **You are your account.** Do not share your account with anyone.",
     "title": "Platform rules",
     "updateNotification": "ShieldBattery's <2>platform rules</2> have been updated."
   },
@@ -3116,6 +3160,11 @@
           "shown": "Shown",
           "title": "Minimap terrain"
         },
+        "overlaySize": {
+          "percent": "{{percent}}%",
+          "title": "Interface size",
+          "tooltip": "How large ShieldBattery's panels and text are drawn over the game. They're never drawn larger than the screen has room for."
+        },
         "showBonusSkins": "Show bonus skins",
         "skins": {
           "description": "Must be purchased from Blizzard.",
@@ -3296,7 +3345,7 @@
       "title": "Game",
       "video": {
         "alwaysStartSd": "Always start games in SD graphics",
-        "alwaysStartSdNote": "Games start in SD graphics even if HD graphics is on. You can still switch to HD in game.",
+        "alwaysStartSdNote": "Games you play in start in SD graphics even if HD graphics is on. Replays and games you observe are not affected. You can still switch to HD in game.",
         "brightness": "Brightness",
         "customFpsLimit": "Custom FPS limit",
         "displayMode": {
@@ -3430,6 +3479,25 @@
         "changePasswordButton": "Change password",
         "confirmNewPassword": "Confirm new password",
         "currentPassword": "Current password",
+        "deleteAccount": {
+          "button": "Delete account",
+          "checkEach": "Check each box to confirm you understand:",
+          "confirmButton": "Delete account",
+          "confirmInstructions": "To confirm, type your display name (<1>{{name}}</1>) and enter your password.",
+          "dialogTitle": "Delete your account?",
+          "displayNameError": "Enter your display name exactly as shown",
+          "header": "Delete account",
+          "intro_one": "Your account will be deleted in {{count}} day. You will be logged out everywhere right away. Logging back in before then cancels the deletion.",
+          "intro_other": "Your account will be deleted in {{count}} days. You will be logged out everywhere right away. Logging back in before then cancels the deletion.",
+          "scheduledContent": "Your account will be deleted on {{date}}. To keep it, log in before then. We also sent these details to your email address.",
+          "scheduledTitle": "Account deletion scheduled",
+          "summary_one": "Deleting your account removes your email, password, and profile details. You have {{count}} day after requesting it to change your mind.",
+          "summary_other": "Deleting your account removes your email, password, and profile details. You have {{count}} days after requesting it to change your mind.",
+          "understandsAccountLimit": "Deleting this account will not let you create an extra one. It still counts toward your account limit.",
+          "understandsGamesRemain": "Games you played stay visible to other players under an anonymous name, and replays of those games are not changed.",
+          "understandsPermanent_one": "After {{count}} day this can't be undone. You won't be able to recover this account, its name, or its stats.",
+          "understandsPermanent_other": "After {{count}} days this can't be undone. You won't be able to recover this account, its name, or its stats."
+        },
         "displayName": "Display name",
         "displayNameChangeInfo": "Display names can be changed once every 60 days. Capitalization changes are not affected by name change limits.",
         "displayNameCooldown_one": "You have changed your display name too recently. You can change your display name again in {{count}} day.",
@@ -3589,8 +3657,28 @@
       "repair": "Run Scan and Repair for StarCraft in the Battle.net app, then try again. If this keeps happening, reinstall ShieldBattery from shieldbattery.net.",
       "title": "Game files couldn't be verified"
     },
+    "graphicsDeviceLost": {
+      "closeGpuPrograms": "Close other programs that use your graphics card, such as recording software, overlays, and other games.",
+      "closePrograms": "Close other programs before you play, especially browsers and other games.",
+      "intro": "If it happens more than once, try these:",
+      "lead": "Your graphics driver stopped responding or was reset. StarCraft can't recover from that, so the game had to close.",
+      "lowMemoryIntro": "To keep it from happening again:",
+      "lowMemoryLead": "Your PC was almost out of memory, which likely caused the game's graphics to fail. StarCraft can't recover from that, so the game had to close.",
+      "overclock": "If you overclock or undervolt your graphics card, reset it to its default settings.",
+      "overheating": "Check that your PC isn't overheating.",
+      "pageFile": "Make sure your Windows drive has free space. If you changed your virtual memory (paging file) settings, let Windows manage it automatically.",
+      "report": "If this keeps happening, send a bug report. It includes logs that help us look into it.",
+      "reportBug": "Report a bug",
+      "title": "A graphics problem closed your game",
+      "updateBothDrivers": "Update the graphics drivers for both {{firstGpu}} and {{secondGpu}} from each manufacturer's website. Windows Update doesn't always have the latest versions.",
+      "updateDriver": "Update the graphics driver for {{gpu}} from the manufacturer's website. Windows Update doesn't always have the latest version.",
+      "updateDrivers": "Update your graphics drivers from the manufacturer's website. Windows Update doesn't always have the latest versions."
+    },
     "shieldbatteryHealth": {
       "bottomContents": "If you are able to, reporting these as false positives to your anti-virus vendor will help this stop happening for other users as well!",
+      "checkAgain": "Check again",
+      "connectionRestart": "Try restarting your computer. If that doesn't help, check for security or network software that filters local connections.",
+      "connectionUnavailable": "ShieldBattery couldn't open the local connection it uses to talk to the game, so games can't be started until this is fixed.",
       "middleContents": "This is often the result of installed anti-virus software taking action on false positives. You may need to add exceptions for these files, or tell the software to remove them from quarantine. You can also try re-installing ShieldBattery.",
       "noProblems": "Your local installation is now free of problems.",
       "rescanFiles": "Rescan files",
@@ -3606,6 +3694,12 @@
     }
   },
   "systemBar": {
+    "history": {
+      "back": "Back (Alt + Left)",
+      "backLabel": "Back",
+      "forward": "Forward (Alt + Right)",
+      "forwardLabel": "Forward"
+    },
     "support": "Support"
   },
   "twitch": {
@@ -3659,6 +3753,17 @@
       "joinLobby": "Join lobby: {{lobbyName}}"
     },
     "admin": {
+      "accountDeletion": {
+        "deleted": {
+          "body": "This account was deleted on {{finalizedAt}}. Its display name, email and password were replaced, and nobody can log in to it.",
+          "recordsPurged": "Its name history and IP records were removed on {{recordsPurgedAt}}.",
+          "title": "Deleted account"
+        },
+        "pending": {
+          "body": "This account is scheduled for deletion on {{scheduledFor}}. Its owner requested the deletion on {{requestedAt}}. If the owner logs in before then, the deletion is canceled.",
+          "title": "Scheduled for deletion"
+        }
+      },
       "avatar": {
         "description": "Permanently remove this user's avatar. This can't be undone.",
         "none": "This user does not have an avatar set.",
@@ -3704,11 +3809,17 @@
         "usedToken": "Used name change token",
         "userHistory": "Name history"
       },
+      "notes": {
+        "title": "Notes"
+      },
       "permissions": {
         "title": "Permissions"
       },
       "punishments": {
         "title": "Punishments"
+      },
+      "staffActions": {
+        "title": "Staff actions"
       }
     },
     "availability": {
@@ -3718,6 +3829,14 @@
       "offline": "Offline",
       "online": "Online",
       "pickerLabel": "Availability"
+    },
+    "bans": {
+      "reason": {
+        "abusiveBehavior": "Abusive behavior",
+        "banEvasion": "Ban evasion",
+        "clientIntegrity": "Client integrity violation",
+        "inappropriateNameOrAvatar": "Inappropriate name or avatar"
+      }
     },
     "card": {
       "divisionUnknown": "Division unknown",
@@ -3854,6 +3973,10 @@
     },
     "titles": {
       "novice": "Novice"
+    },
+    "usernameField": {
+      "lookupFailed": "Lookup failed",
+      "notFound": "No such player"
     }
   },
   "whispers": {

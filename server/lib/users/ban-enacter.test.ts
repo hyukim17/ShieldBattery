@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { asMockedFunction } from '../../../common/testing/mocks'
+import { BanReasonKind } from '../../../common/users/ban-reasons'
 import { makeSbUserId } from '../../../common/users/sb-user-id'
 import { BanSource } from '../../../common/users/user-network'
 import transact from '../db/transaction'
@@ -8,6 +9,7 @@ import { recordReplayViolation } from '../models/game-replay-violations'
 import { getUserGameRecord } from '../models/games-users'
 import { Redis } from '../redis/redis'
 import { DeletedSessionRegistry } from '../session/deleted-sessions'
+import { SessionTerminator } from '../session/session-terminator'
 import { UserSocketsManager } from '../websockets/socket-groups'
 import { BanEnacter } from './ban-enacter'
 import { banUsers, getActiveUserBan, liftUserBans, lockActiveBanUsers } from './ban-models'
@@ -114,9 +116,11 @@ describe('ban request cleanup', () => {
     const client = { sMembers, del: execAsPipeline, multi: () => ({ del, execAsPipeline }) }
     withCommandOptions.mockReturnValue(client)
     service = new BanEnacter(
-      { client: { ...client, withCommandOptions } } as unknown as Redis,
-      { getById: () => ({ closeAll }) } as unknown as UserSocketsManager,
-      { register: vi.fn() } as unknown as DeletedSessionRegistry,
+      new SessionTerminator(
+        { client: { ...client, withCommandOptions } } as unknown as Redis,
+        { getById: () => ({ closeAll }) } as unknown as UserSocketsManager,
+        { register: vi.fn() } as unknown as DeletedSessionRegistry,
+      ),
     )
   })
   afterEach(() => vi.restoreAllMocks())
@@ -183,6 +187,8 @@ describe('ban request cleanup', () => {
     expect(banUsers).toHaveBeenCalledWith(
       expect.objectContaining({
         target: TARGET,
+        reason: REQUEST.reason,
+        reasonKind: BanReasonKind.Other,
         source: BanSource.Automated,
         gameId: GAME_ID,
       }),
@@ -346,6 +352,28 @@ describe('ban request cleanup', () => {
     expect(closeAll).toHaveBeenCalledTimes(2)
   })
 
+  test('ordinary bans store their reason preset and admin notes on every banned account', async () => {
+    await service.enactBan({
+      targetId: TARGET,
+      endTime: REQUEST.endTime,
+      reason: 'Griefing',
+      reasonKind: BanReasonKind.Griefing,
+      adminNotes: 'Reported 3 times',
+      source: BanSource.Admin,
+    })
+
+    expect(banUsers).toHaveBeenCalledWith(
+      expect.objectContaining({
+        users: [CONNECTED, TARGET],
+        target: TARGET,
+        reason: 'Griefing',
+        reasonKind: BanReasonKind.Griefing,
+        adminNotes: 'Reported 3 times',
+      }),
+      dbClient,
+    )
+  })
+
   test('ordinary bans store the resolved origin on every banned account', async () => {
     const gameReportId = '66666666-2222-4333-8444-555555555555'
     asMockedFunction(resolvePunishmentOrigin).mockResolvedValue({ gameId: GAME_ID, gameReportId })
@@ -461,6 +489,8 @@ describe('ban request cleanup', () => {
       expect.objectContaining({
         users: [CONNECTED, TARGET],
         target: TARGET,
+        reason: REQUEST.reason,
+        reasonKind: BanReasonKind.BanEvasion,
         source: BanSource.BanEvasion,
         gameId: GAME_ID,
       }),

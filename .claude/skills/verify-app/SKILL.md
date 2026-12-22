@@ -351,15 +351,45 @@ calls time out with "it may not be a debug build"): `queryGameState(gameId)`,
 `{type:'mouseMove',x,y}`, `{type:'mouseButton',x,y,button:'left'|'right',down}` and
 `{type:'wait',ms}` to the game window, with `pressKey(gameId, vkey)` and
 `click(gameId, x, y, button = 'left')` as helpers. Coordinates are game-window client pixels, as in
-the `screenshot`. Limits that are easy to mistake for a broken build:
+the `screenshot`. Posted input reaches both our overlay UI and SC:R's own input while the game
+window is in the background, so a game can be played for real with nobody at the mouse.
 
-- Posted **clicks and drags reach our overlay UI, not SC:R's own input** (unit selection, the
-  minimap, native buttons such as alliances) while the game is in the background. A click that
-  selects nothing proves nothing. Use overlay elements and log lines, or a `--foreground` launch
-  with the user at the mouse.
-- Posted **keys do work** (F10 opens the menu; menu hotkeys follow).
-- Posted modifiers don't change the game's key state, so shifted combos can't be driven, and hover
-  tooltips don't render from a posted mouse move.
+SC:R takes the mouse position from the cursor, not from mouse messages, so the DLL keeps a cursor
+of its own for posted input. Every posted mouse event moves it, and the game reads it in place of
+the real cursor for as long as the game window is not the foreground window. Once the window is in
+the foreground the real cursor takes over and posted coordinates are ignored, so leave the game in
+the background.
+
+- **Start each game with a bare `mouseMove` and a 200 ms `wait`.** Until the first posted mouse
+  event the game reads the real cursor, which is wherever the user has it, and a click posted in
+  the same batch as that first move is lost.
+- **Selecting and ordering units works.** A drag-select (button down, two or three `mouseMove`s
+  with short waits, button up) selects units, a click selects a building, a click on a wireframe in
+  the selection panel narrows to that unit, and a right-click issues the default order (e.g. gather
+  on a mineral field). Check the result with a `screenshot`: the selection panel and command card
+  show what is selected.
+- **Minimap clicks work.** A left-click on the minimap moves the camera there, and a unit hotkey
+  followed by one targets that map position (`A` then a minimap click is an attack-move across the
+  map).
+- **Command card buttons and building placement work.** Click the button, `mouseMove` to the spot
+  (the placement preview's top-left tile sits at the cursor), `wait`, then click.
+- **Hovering works**: the game's cursor changes over units and tooltips show (the wireframe
+  tooltip, for one).
+- **Keys work**: F10 opens the menu and its hotkeys follow; unit and building hotkeys issue commands
+  (a selected command center + `S` trains an SCV; a hatchery + `S` then `D` morphs a drone). The
+  game uses the hotkeys of whoever's StarCraft settings these are, which can differ from the
+  defaults (a remapped pylon key, say), so check that a hotkey took or click the button instead.
+- Posted modifiers don't change the game's key state, so shifted combos can't be driven.
+- **Leave through the menu when the replay is wanted.** `forceQuit` (and `sb-app end`) saves no
+  replay. F10, `E`, `Q` (`pressKey` 121, 69, 81) leaves the way a player does, and the replay is
+  then at `Documents\StarCraft\Maps\Replays\LastReplay.rep`.
+
+Getting real numbers out of a game (kills, losses, production, resources): the camera starts on the
+player's town hall with the workers beside it, so at 1920x1080 a box from about (600,250) to
+(1400,720) grabs them. Sending one side's workers to attack-move into an enemy base produces kills
+within a minute, and eight workers destroy an idle player's only town hall in about 40 s, which
+eliminates that player with a real Defeat end card. Read each player's start position off the
+minimap in their own `screenshot`.
 
 **`crash(gameId, 'accessViolation' | 'stackOverflow')`** kills the game with that fault to exercise
 the crash handler: expect `[CRASH]` lines in the game log, a fresh non-empty `latest_crash.dmp` in
@@ -386,9 +416,15 @@ The ways to end a game differ in ways that matter; pick deliberately:
   the caller's own slot is `turnState.localSlot` in `queryGameState`. With other humans in the game
   it usually ends it as a voided desync (no win/loss, no MMR). Against only computers it does not
   end the game at all.
-- **A real, scored finish** needs a graceful leave through the in-game menu. With humans that means
-  a person at the keyboard (verify-pr T4). Against computers, posting the menu keys has worked
-  unattended: `pressKey` F10, then `E`, then `Q`, reached `finished`.
+- **A real, scored finish** needs a graceful leave through the in-game menu, and posting the menu
+  keys does that unattended, against computers and against other humans: on the leaving client
+  `pressKey` F10, then `E`, then `Q`, about 1.5 s apart, reaches `finished`. In a team game the
+  whole losing team leaves this way, one client after the other. The winners then sit on the
+  victory dialog at `hasResult`: `pressKey` `O` dismisses it and they reach `finished` too. A
+  player who was eliminated in play gets the end card with "Leave game": `pressKey` `E`.
+- **A crashed or killed opponent** leaves the survivors on a "TimeOut" dialog. Poll
+  `queryGameState(gameId).turnState.disconnect.rows` until a row has `dropUnlocked` (about 45 s),
+  then `requestDrop(gameId, row.slot)` on each survivor; the game carries on without that player.
 
 **`409 AlreadyInActivity` on the next lobby or queue** means the server still has that account in
 its previous game. It has shown up after hard-killing games whose results never reconciled, which is

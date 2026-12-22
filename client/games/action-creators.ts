@@ -1,10 +1,12 @@
 import { ReadonlyDeep } from 'type-fest'
+import { getErrorStack } from '../../common/errors'
 import {
-  GameReplayDebugInfo,
   GameReplayInfo,
   GetGameResponse,
   GetGamesQueryParams,
   GetGamesResponse,
+  RecordReplayViewRequest,
+  ReplayViewKind,
   ReviewRequestResponse,
 } from '../../common/games/games'
 import { formatReplayTimestamp, REPLAY_TIMESTAMP_PARAM } from '../../common/games/replay-timestamp'
@@ -17,10 +19,10 @@ import logger from '../logging/logger'
 import { push } from '../navigation/routing'
 import { abortableThunk, RequestHandlingSpec } from '../network/abortable-thunk'
 import { clientId } from '../network/client-id'
-import { fetchJson } from '../network/fetch'
+import { encodeBodyAsParams, fetchJson } from '../network/fetch'
 import { RequestCoalescer } from '../network/request-coalescer'
 import { ensureReplayCached, startReplay } from '../replays/action-creators'
-import { buildChatTranscript, ChatTranscript } from './chat-transcript'
+import { buildChatTranscript, ChatTranscript, ChatTranscriptReplay } from './chat-transcript'
 import { buildGameListSearchParams } from './game-filter-url'
 import { toRouteGameId } from './route-game-id'
 
@@ -153,6 +155,20 @@ export function subscribeToGame(gameId: string): ThunkAction {
   }
 }
 
+/**
+ * Tells the server that the user watched or downloaded a game's replay, which it can't see itself
+ * since replay files are fetched straight from the CDN. Fire-and-forget: it never delays the
+ * action it reports on, and a failure to record it is only logged.
+ */
+export function recordReplayView(gameId: string, kind: ReplayViewKind): void {
+  fetchJson(apiUrl`games/${gameId}/replay/views`, {
+    method: 'POST',
+    body: encodeBodyAsParams<RecordReplayViewRequest>({ kind }),
+  }).catch(err => {
+    logger.error(`Error recording ${kind} of replay for game ${gameId}: ${getErrorStack(err)}`)
+  })
+}
+
 export function unsubscribeFromGame(gameId: string): ThunkAction {
   return () => {
     fetchJson(apiUrl`games/${gameId}/unsubscribe?clientId=${clientId}`, { method: 'post' }).catch(
@@ -176,6 +192,8 @@ export function watchGameReplay(
   spec: RequestHandlingSpec,
 ): ThunkAction {
   return abortableThunk(spec, async dispatch => {
+    recordReplayView(gameId, 'watch')
+
     let path: string | null | undefined = await ipcRenderer.invoke(
       'replayStoreGetPath',
       replayInfo.id,
@@ -204,7 +222,7 @@ export function watchGameReplay(
  */
 export function loadGameChatTranscript(
   sides: ReadonlyArray<ReadonlyArray<SbUserId>>,
-  replays: ReadonlyArray<{ side: number; replay: ReadonlyDeep<GameReplayDebugInfo> }>,
+  replays: ReadonlyArray<{ side: number; replay: ReadonlyDeep<ChatTranscriptReplay> }>,
   spec: RequestHandlingSpec<ChatTranscript>,
 ): ThunkAction {
   return abortableThunk(spec, async () => {

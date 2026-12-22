@@ -55,13 +55,17 @@ mod crash_dump;
 #[cfg(debug_assertions)]
 mod debug_control;
 mod dxgi;
+mod first_person;
 #[cfg(debug_assertions)]
 mod forced_crash;
+#[cfg(debug_assertions)]
+mod forced_device_loss;
 mod forge;
 mod frame_pacing;
 mod frame_timing;
 mod game_state;
 mod game_thread;
+mod graphics_device;
 #[cfg(debug_assertions)]
 mod group_recall_probe;
 #[cfg(debug_assertions)]
@@ -331,7 +335,7 @@ pub extern "C" fn OnInject() {
     if args.launch_attempt > 1 {
         info!(
             "Launch attempt {} of game {}: the app launched it again after the previous process \
-             crashed on an unfinished import table",
+             exited with a crash code before connecting to the app",
             args.launch_attempt, args.game_id,
         );
     }
@@ -438,6 +442,10 @@ unsafe extern "C" fn scr_init(image: *mut u8) {
     unsafe {
         bw.post_async_init();
     }
+    // SC:R sets up its renderer, swap chain included, once this returns. Watching for that swap
+    // chain takes a DXGI factory, which another thread has been making since the settings arrived
+    // and may not have finished.
+    frame_pacing::wait_for_swap_chain_watch();
 }
 
 static SELF_HANDLE: AtomicUsize = AtomicUsize::new(0);

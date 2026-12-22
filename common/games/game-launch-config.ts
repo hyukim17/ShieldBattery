@@ -41,10 +41,26 @@ export interface ReplayMapInfo {
   path: string
   /** The frame to seek the replay to as soon as it starts, if not its beginning. */
   startFrame?: number
+  /**
+   * Whether the replay starts with the game's spoiler-free mode on, whatever the viewer last left
+   * it at.
+   */
+  spoilerFree?: boolean
 }
 
 export function isReplayLaunchConfig(config: GameLaunchConfig) {
   return isReplayMapInfo(config.setup.map)
+}
+
+/**
+ * Whether the local user has no seat in the launched game: they are watching a replay or sitting
+ * in an observer slot, rather than playing.
+ */
+export function isSeatlessLaunchConfig(config: GameLaunchConfig) {
+  return (
+    isReplayLaunchConfig(config) ||
+    config.setup.slots.some(s => s.type === SlotType.Observer && s.userId === config.localUser.id)
+  )
 }
 
 export function isReplayMapInfo(map: MapInfoJson | ReplayMapInfo): map is ReplayMapInfo {

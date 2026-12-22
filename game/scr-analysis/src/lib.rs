@@ -176,6 +176,72 @@ impl<'e> Analysis<'e> {
         self.0.is_paused()
     }
 
+    /// `()`: called every drawn frame, and while the local player is placing a building moves
+    /// the placement preview to the tile under the mouse and draws it.
+    pub fn update_building_placement_preview(&mut self) -> Option<VirtualAddress> {
+        self.0.update_building_placement_preview()
+    }
+
+    /// `(layer, unit id, unit index)`: sets the building a layer of the placement preview shows,
+    /// layer 1 being the building placed and 0 the parent building of an addon.
+    pub fn configure_building_placement_preview_layer(&mut self) -> Option<VirtualAddress> {
+        self.0.configure_building_placement_preview_layer()
+    }
+
+    /// `(layer, position, parent offset)`: draws a layer of the placement preview.
+    pub fn render_building_placement_preview_layer(&mut self) -> Option<VirtualAddress> {
+        self.0.render_building_placement_preview_layer()
+    }
+
+    /// `(layer)`: stops a layer of the placement preview from showing.
+    pub fn clear_building_placement_preview_layer(&mut self) -> Option<VirtualAddress> {
+        self.0.clear_building_placement_preview_layer()
+    }
+
+    /// `(this = unit, unit id)`, thiscall on 32-bit: adds the placement overlay of building
+    /// `unit id` to the unit's sprite: a half-transparent image of the building and the outline
+    /// of its footprint, taken from the placement overlay pools.
+    pub fn create_unit_placement_overlay(&mut self) -> Option<VirtualAddress> {
+        self.0.create_unit_placement_overlay()
+    }
+
+    /// `()`: takes every placement overlay off the sprite it was added to.
+    pub fn clear_building_placement_overlays(&mut self) -> Option<VirtualAddress> {
+        self.0.clear_building_placement_overlays()
+    }
+
+    /// u32 that is nonzero while the local player is choosing where a building goes.
+    pub fn is_placing_building(&mut self) -> Option<Operand<'e>> {
+        self.0.is_placing_building()
+    }
+
+    /// u16 x of the top-left tile of the building placement preview.
+    pub fn building_placement_x_tile(&mut self) -> Option<Operand<'e>> {
+        self.0.building_placement_x_tile()
+    }
+
+    /// u16 y of the top-left tile of the building placement preview.
+    pub fn building_placement_y_tile(&mut self) -> Option<Operand<'e>> {
+        self.0.building_placement_y_tile()
+    }
+
+    /// Address of a `u16[2]`: the unit id of the parent building while an addon is being placed,
+    /// then the unit id of the building being placed.
+    pub fn building_placement_unit_ids(&mut self) -> Option<Operand<'e>> {
+        self.0.building_placement_unit_ids()
+    }
+
+    /// u32 that is nonzero while the placement preview shows an addon's parent building too.
+    pub fn building_placement_has_parent(&mut self) -> Option<Operand<'e>> {
+        self.0.building_placement_has_parent()
+    }
+
+    /// Address of a `u8[2][0x30]`: for the addon parent and then for the building being placed,
+    /// the placement state of each tile of its footprint at `y * 6 + x`, 0 where it can go.
+    pub fn building_placement_tile_states(&mut self) -> Option<Operand<'e>> {
+        self.0.building_placement_tile_states()
+    }
+
     pub fn select_map_entry(&mut self) -> Option<VirtualAddress> {
         self.0.select_map_entry()
     }
@@ -738,6 +804,14 @@ impl<'e> Analysis<'e> {
         self.0.next_game_step_tick()
     }
 
+    /// The trigger step, `(elapsed_ms: u32)`: cdecl on 32-bit. The game logic step calls it once
+    /// per simulated frame with the frame delay of the current game speed. `elapsed_ms` is only
+    /// what each player's trigger wait counts down by; the trigger execution countdown and the
+    /// trigger passes it runs don't depend on it.
+    pub fn step_triggers(&mut self) -> Option<VirtualAddress> {
+        self.0.step_triggers()
+    }
+
     /// `Mem16` countdown the trigger step decrements once per game frame; every player's triggers
     /// run on the frame it is read as zero, after which it is reset to 30. Native code writes 1
     /// into it to force a trigger pass on the following frame (a player leaving does this).
@@ -898,6 +972,13 @@ impl<'e> Analysis<'e> {
     /// of `draw_graphic_layers`.
     pub fn draw_software_cursor(&mut self) -> Option<VirtualAddress> {
         self.0.draw_software_cursor()
+    }
+
+    /// `fn()`; advances SC:R's UI particles and queues their draw commands. Called once by
+    /// `draw_graphic_layers`, after its callbacks and before any layer draws. The only particles
+    /// the game makes are the ones an HD console skin emits along the console's top edge.
+    pub fn update_and_draw_particles(&mut self) -> Option<VirtualAddress> {
+        self.0.update_and_draw_particles()
     }
 
     /// `fn()`; scrolls the screen for held scroll keys and edge panning. `step_game_loop` calls
@@ -1112,6 +1193,69 @@ impl<'e> Analysis<'e> {
         self.0.zoom()
     }
 
+    pub fn zoom_action_active(&mut self) -> Option<Operand<'e>> {
+        self.0.zoom_action_active()
+    }
+
+    pub fn zoom_action_mode(&mut self) -> Option<Operand<'e>> {
+        self.0.zoom_action_mode()
+    }
+
+    pub fn zoom_action_start(&mut self) -> Option<Operand<'e>> {
+        self.0.zoom_action_start()
+    }
+
+    pub fn zoom_action_target(&mut self) -> Option<Operand<'e>> {
+        self.0.zoom_action_target()
+    }
+
+    pub fn zoom_action_completion(&mut self) -> Option<Operand<'e>> {
+        self.0.zoom_action_completion()
+    }
+
+    /// Returns the cursor's x in render target pixels, `() -> i32`. The cursor position lives in
+    /// the input driver, so there is no global to read instead.
+    pub fn get_mouse_x(&mut self) -> Option<VirtualAddress> {
+        self.0.get_mouse_x()
+    }
+
+    /// Returns the cursor's y in render target pixels, `() -> i32`.
+    pub fn get_mouse_y(&mut self) -> Option<VirtualAddress> {
+        self.0.get_mouse_y()
+    }
+
+    /// Hit tests a render target point against the console, `(x, y) -> bool`: nonzero when the
+    /// point is over UI rather than the game view.
+    pub fn is_outside_game_screen(&mut self) -> Option<VirtualAddress> {
+        self.0.is_outside_game_screen()
+    }
+
+    /// Hides the game's cursor, `()`, as starting a middle mouse grab pan does. Covers both the
+    /// software-drawn and the hardware cursor.
+    pub fn hide_game_cursor(&mut self) -> Option<VirtualAddress> {
+        self.0.hide_game_cursor()
+    }
+
+    /// Shows the game's cursor again after [`hide_game_cursor`](Self::hide_game_cursor), `()`.
+    pub fn show_game_cursor(&mut self) -> Option<VirtualAddress> {
+        self.0.show_game_cursor()
+    }
+
+    /// `Mem8`, nonzero while the player is dragging a selection box.
+    pub fn is_selecting(&mut self) -> Option<Operand<'e>> {
+        self.0.is_selecting()
+    }
+
+    /// `Mem16` render target x where the current selection box drag started.
+    pub fn select_start_x(&mut self) -> Option<Operand<'e>> {
+        self.0.select_start_x()
+    }
+
+    /// `Mem16` render target y where the current selection box drag started.
+    pub fn select_start_y(&mut self) -> Option<Operand<'e>> {
+        self.0.select_start_y()
+    }
+
     pub fn console_vtables(&mut self) -> Vec<VirtualAddress> {
         let mut out = Vec::with_capacity(2);
         out.extend(self.0.vtables_for_class(b".?AVSDConsole@@"));
@@ -1140,6 +1284,21 @@ impl<'e> Analysis<'e> {
     /// the player in the cached cost arrays before checking them.
     pub fn check_unit_resources_and_supply(&mut self) -> Option<VirtualAddress> {
         self.0.check_unit_resources_and_supply()
+    }
+
+    /// `(order id, player, unit) -> 1 if the player may give the unit the order`.
+    pub fn check_order_requirements(&mut self) -> Option<VirtualAddress> {
+        self.0.check_order_requirements()
+    }
+
+    /// `(tech id, player, unit) -> 1 if the player may have the unit use the tech`.
+    pub fn check_tech_use_requirements(&mut self) -> Option<VirtualAddress> {
+        self.0.check_tech_use_requirements()
+    }
+
+    /// `() -> the next unit of the commanding player's selection, or null after the last`.
+    pub fn next_command_selected_unit(&mut self) -> Option<VirtualAddress> {
+        self.0.next_command_selected_unit()
     }
 
     /// `(player, show error) -> can afford`, against the player's cached unit costs.
@@ -1173,6 +1332,13 @@ impl<'e> Analysis<'e> {
 
     pub fn play_sound(&mut self) -> Option<VirtualAddress> {
         self.0.play_sound()
+    }
+
+    /// Plays a sound as a unit's, `(sound_id: u32, unit: *mut Unit, enabled: bool, min_volume:
+    /// u32) -> bool`. The unit may be null for a sound heard everywhere, and the least the volume
+    /// is brought down to with distance is in percent.
+    pub fn play_sound_at_unit(&mut self) -> Option<VirtualAddress> {
+        self.0.play_sound_at_unit()
     }
 
     /// Pointer to the array of loaded `rez/sfx.json` entries, indexed by sound id.
@@ -1363,6 +1529,54 @@ impl<'e> Analysis<'e> {
             .images()
             .and_then(|x| x.if_memory())
             .map(|mem| mem.address_op(self.2))
+    }
+
+    /// `sprite_pool_init()`: zeroes the sprite pool's `length` records and rebuilds its free list.
+    /// Called from `init_game_map` right after the image pool's init, on every game start, replay
+    /// start and replay rewind. Not [`load_images`](Self::load_images), which loads the images'
+    /// graphics.
+    pub fn sprite_pool_init(&mut self) -> Option<VirtualAddress> {
+        self.0.init_sprites()
+    }
+
+    /// `resize_sprite_pool(count)`: sets the sprite pool vector's length, and those of the two
+    /// sprite draw buffers sized from it, to `count`.
+    pub fn resize_sprite_pool(&mut self) -> Option<VirtualAddress> {
+        self.0.resize_sprite_pool()
+    }
+
+    /// `resize_image_pool(count)`: sets the image pool vector's length to `count`.
+    pub fn resize_image_pool(&mut self) -> Option<VirtualAddress> {
+        self.0.resize_image_pool()
+    }
+
+    /// `duplicate_sprite(sprite) -> *mut Sprite`: a new sprite from the pool copying `sprite`'s
+    /// look, which `create_fow_sprite` makes a fog sprite of. Null when a pool is out of records.
+    pub fn duplicate_sprite(&mut self) -> Option<VirtualAddress> {
+        self.0.duplicate_sprite()
+    }
+
+    /// `destroy_sprite(sprite)`: returns the sprite and its images to their pools' free lists.
+    pub fn destroy_sprite(&mut self) -> Option<VirtualAddress> {
+        self.0.destroy_sprite()
+    }
+
+    /// `add_pylon_aura(unit) -> bool`: makes the pylon's power field sprite, then the power fields
+    /// of the local player's other pylons that have none when the pylon is selected.
+    pub fn add_pylon_aura(&mut self) -> Option<VirtualAddress> {
+        self.0.add_pylon_aura()
+    }
+
+    /// `show_pylon_auras()`: shows the local player's pylon power fields, making any that are
+    /// missing.
+    pub fn show_pylon_auras(&mut self) -> Option<VirtualAddress> {
+        self.0.show_pylon_auras()
+    }
+
+    /// `refresh_pylon_aura_visibility()`: hides every pylon power field, making any that are
+    /// missing.
+    pub fn refresh_pylon_aura_visibility(&mut self) -> Option<VirtualAddress> {
+        self.0.refresh_pylon_aura_visibility()
     }
 
     pub fn last_active_unit(&mut self) -> Option<Operand<'e>> {

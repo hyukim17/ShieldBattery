@@ -1,5 +1,6 @@
 import { Trans, useTranslation } from 'react-i18next'
 import styled from 'styled-components'
+import { banReasonForPlayer } from '../../common/users/ban-reasons'
 import { UserErrorCode } from '../../common/users/user-network'
 import { DownloadLink } from '../download/download-link'
 import { longTimestamp } from '../i18n/date-formats'
@@ -74,9 +75,9 @@ function UserError({ error }: { error: FetchError }) {
         </span>
       )
     case UserErrorCode.AccountBanned: {
-      const banReason = error.body
-        ? (error.body as any).reason
-        : t('auth.userErrorDisplay.banWithoutReason', 'No reason specified')
+      const banReason =
+        banReasonForPlayer(error.body, t) ??
+        t('auth.userErrorDisplay.banWithoutReason', 'No reason specified')
       return (
         <div data-testid='user-banned-text'>
           <Trans t={t} i18nKey='auth.userErrorDisplay.accountBanned'>
@@ -98,6 +99,15 @@ function UserError({ error }: { error: FetchError }) {
         </div>
       )
     }
+    case UserErrorCode.AccountPendingDeletion:
+      return (
+        <span>
+          {t(
+            'auth.userErrorDisplay.accountPendingDeletion',
+            'This account is scheduled for deletion.',
+          )}
+        </span>
+      )
     case UserErrorCode.SessionExpired:
       return <span>{t('auth.userErrorDisplay.sessionExpired', 'Session expired')}</span>
     case UserErrorCode.MachineBanned:
@@ -165,10 +175,11 @@ function UserError({ error }: { error: FetchError }) {
       )
 
     // InappropriateImage and AvatarUploadRestricted are only produced by the avatar upload flow,
-    // which surfaces its own messages (see account-settings.tsx); they never reach this
-    // auth-focused display.
+    // which surfaces its own messages (see account-settings.tsx), and NotAuthor only by the admin
+    // staff notes endpoints; they never reach this auth-focused display.
     case UserErrorCode.InappropriateImage:
     case UserErrorCode.AvatarUploadRestricted:
+    case UserErrorCode.NotAuthor:
     case UserErrorCode.NotAllowedOnSelf:
     case UserErrorCode.NotFound:
       break

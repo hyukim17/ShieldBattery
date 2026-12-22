@@ -24,13 +24,15 @@ use crate::recurse_checked_mutex::Mutex as RecurseCheckedMutex;
 use crate::sync::DumbSpinLock;
 use crate::windows;
 
+use super::client_sprite_pool::{ClientSpritePool, ClientSpritePoolAnalysis};
+use super::placement_preview::PlacementPreview;
 use super::{
     BottomOverpan, BwInitError, BwScr, ChatInjection, ClickFeedback, GrabPan, LinkedList,
     MinimapDrawHooks, ObserverUiCallbacks, PaletteColorLookup, PlacementOverlayPools, PylonAuras,
     RenderState, RendererState, SendPtr, SkinTable, SoftwareCursor, UnitCostCache, Value, chat,
-    chat_history, draw_inject, draw_overlay, game_locale, game_settings, hotkey_presses, pe_image,
-    replay_playback, replay_save, replay_vision_choice, resolve_operand, sound,
-    sprite_coordinate_decoder, stat_txt, tick_gates,
+    chat_history, draw_inject, draw_overlay, first_person, game_locale, game_settings,
+    hotkey_presses, pe_image, replay_playback, replay_save, replay_vision_choice, resolve_operand,
+    sound, sprite_coordinate_decoder, stat_txt, tick_gates,
 };
 
 impl BwScr {
@@ -182,6 +184,15 @@ impl BwScr {
         let check_unit_resources_and_supply = analysis
             .check_unit_resources_and_supply()
             .ok_or("check_unit_resources_and_supply")?;
+        let check_order_requirements = analysis
+            .check_order_requirements()
+            .ok_or("check_order_requirements")?;
+        let check_tech_use_requirements = analysis
+            .check_tech_use_requirements()
+            .ok_or("check_tech_use_requirements")?;
+        let next_command_selected_unit = analysis
+            .next_command_selected_unit()
+            .ok_or("next_command_selected_unit")?;
         let check_cached_resources = analysis
             .check_cached_resources()
             .ok_or("check_cached_resources")?;
@@ -303,14 +314,13 @@ impl BwScr {
             .ok_or("create_game_multiplayer")?;
         let spawn_dialog = analysis.spawn_dialog().ok_or("spawn_dialog")?;
         let step_game_logic = analysis.step_game_logic().ok_or("step_game_logic")?;
+        let step_triggers = analysis.step_triggers().ok_or("step_triggers")?;
         let step_game_loop = analysis.step_game_loop();
         let anti_troll = analysis.anti_troll();
         let first_dialog = analysis.first_dialog();
         let graphic_layers = analysis.graphic_layers();
         let snet_local_player_list = analysis.snet_local_player_list();
         let units = analysis.units().ok_or("units")?;
-        // Non-fatal: the control-groups panel simply does not dim a group nobody has recalled.
-        let selection_hotkey_last_used_frames = analysis.selection_hotkey_last_used_frames();
         let map_tile_flags = analysis.map_tile_flags();
         let tileset_indexed_map_tiles = analysis.tileset_indexed_map_tiles();
         let creep_original_tiles = analysis.creep_original_tiles();
@@ -502,6 +512,15 @@ impl BwScr {
             .ok_or("game_screen_height_bwpx")?;
         let game_screen_height_ratio = analysis.game_screen_height_ratio();
         let zoom = analysis.zoom().ok_or("zoom")?;
+        let zoom_animation = (|| {
+            Some(first_person::ZoomAnimation {
+                active: Value::new(ctx, analysis.zoom_action_active()?),
+                mode: Value::new(ctx, analysis.zoom_action_mode()?),
+                start: Value::new(ctx, analysis.zoom_action_start()?),
+                target: Value::new(ctx, analysis.zoom_action_target()?),
+                completion: Value::new(ctx, analysis.zoom_action_completion()?),
+            })
+        })();
         let bottom_overpan = (|| {
             Some(BottomOverpan {
                 padding_tiles: Value::new(ctx, analysis.screen_scroll_bottom_padding_tiles()?),
@@ -511,6 +530,7 @@ impl BwScr {
                         analysis.update_screen_scroll_bounds()?.0 as usize,
                     )
                 },
+                share: Mutex::new(None),
             })
         })();
         if bottom_overpan.is_none() {
@@ -563,6 +583,7 @@ impl BwScr {
             }
             _ => None,
         };
+        let update_and_draw_particles = analysis.update_and_draw_particles();
         let render_screen = analysis.render_screen().ok_or("render_screen")?;
         let skip_render = analysis.skip_render();
         let decide_cursor_type = analysis.decide_cursor_type().ok_or("decide_cursor_type")?;
@@ -602,8 +623,28 @@ impl BwScr {
             .cursor_scale_factor()
             .ok_or("cursor_scale_factor")?;
         let select_units = analysis.select_units().ok_or("select_units")?;
+        // Non-fatal: without the mouse position functions, first-person replays aren't recorded.
+        let first_person_mouse = match (analysis.get_mouse_x(), analysis.get_mouse_y()) {
+            (Some(x), Some(y)) => Some((x, y)),
+            _ => {
+                warn!("Could not find get_mouse_x/y, first-person replays won't be recorded");
+                None
+            }
+        };
+        let is_outside_game_screen = analysis.is_outside_game_screen();
+        let is_selecting = analysis.is_selecting();
+        let select_start = analysis.select_start_x().zip(analysis.select_start_y());
+        let placement_preview = PlacementPreview::analyze(&mut analysis, ctx);
+        let game_cursor_visibility = analysis.hide_game_cursor().zip(analysis.show_game_cursor());
+        if game_cursor_visibility.is_none() {
+            warn!("Could not find hide/show_game_cursor, the replay viewer's cursor won't hide");
+        }
         let lookup_sound_id = analysis.lookup_sound_id().ok_or("lookup_sound")?;
         let play_sound = analysis.play_sound().ok_or("play_sound")?;
+        let play_sound_at_unit = analysis.play_sound_at_unit();
+        if play_sound_at_unit.is_none() {
+            warn!("Could not find play_sound_at_unit, a watched replay player's units won't speak");
+        }
         let print_text_addr = analysis.print_text().ok_or("print_text")?;
         let net_player_count_addr = analysis.net_player_count().ok_or("net_player_count")?;
         #[cfg(debug_assertions)]
@@ -632,6 +673,8 @@ impl BwScr {
             warn!("Analysis could not find the delayed control activations");
         }
         let pylon_auras = PylonAuras::analyze(&mut analysis, ctx);
+        let client_sprite_pool =
+            ClientSpritePool::new(ClientSpritePoolAnalysis::analyze(&mut analysis, ctx));
         let mission_dialog_openers = analysis
             .open_defeat_mission_dialog()
             .zip(analysis.open_victory_mission_dialog());
@@ -720,7 +763,9 @@ impl BwScr {
                 sfx_data.map(|x| Value::new(ctx, x)),
                 unsafe { mem::transmute(lookup_sound_id.0) },
                 unsafe { mem::transmute(play_sound.0) },
+                play_sound_at_unit.map(|x| unsafe { mem::transmute(x.0) }),
             ),
+            reaction_sounds: super::reaction_sounds::ReactionSounds::new(),
             first_player_unit: Value::new(ctx, first_player_unit),
             selection: SelectionState::new(
                 Value::new(ctx, client_selection),
@@ -758,8 +803,6 @@ impl BwScr {
             allocated_order_count: Value::new(ctx, allocated_order_count),
             order_limit: Value::new(ctx, order_limit),
             units: Value::new(ctx, units),
-            selection_hotkey_last_used_frames: selection_hotkey_last_used_frames
-                .map(|frames| Value::new(ctx, frames)),
             map_tile_flags: map_tile_flags.map(|flags| Value::new(ctx, flags)),
             tileset_indexed_map_tiles: tileset_indexed_map_tiles
                 .map(|tiles| Value::new(ctx, tiles)),
@@ -798,12 +841,34 @@ impl BwScr {
                 global_event_handlers: Value::new(ctx, table),
                 anchor: Mutex::new(None),
             }),
+            first_person: first_person_mouse.map(|(get_mouse_x, get_mouse_y)| {
+                first_person::FirstPersonEngine {
+                    get_mouse_x: unsafe { mem::transmute(get_mouse_x.0) },
+                    get_mouse_y: unsafe { mem::transmute(get_mouse_y.0) },
+                    is_outside_game_screen: is_outside_game_screen
+                        .map(|f| unsafe { mem::transmute(f.0) }),
+                    is_selecting: is_selecting.map(|x| Value::new(ctx, x)),
+                    select_start: select_start
+                        .map(|(x, y)| (Value::new(ctx, x), Value::new(ctx, y))),
+                }
+            }),
+            last_cursor_type: AtomicU8::new(0),
+            game_cursor_visibility: game_cursor_visibility.map(|(hide, show)| {
+                first_person::GameCursorVisibility {
+                    hide: unsafe { mem::transmute(hide.0) },
+                    show: unsafe { mem::transmute(show.0) },
+                }
+            }),
+            viewer_cursor_hidden: AtomicBool::new(false),
+            first_person_mirrored_selection: Mutex::new(None),
+            placement_preview,
             grab_pan_sensitivity_on: AtomicBool::new(false),
             grab_pan_gain: AtomicU32::new(1.0f32.to_bits()),
             grab_pan_inverted: AtomicBool::new(false),
             game_screen_width_bwpx: Value::new(ctx, game_screen_width_bwpx),
             game_screen_height_bwpx: Value::new(ctx, game_screen_height_bwpx),
             zoom: Value::new(ctx, zoom),
+            zoom_animation,
             bottom_overpan,
             cursor_scale_factor: Value::new(ctx, cursor_scale_factor),
             game_screen_height_ratio: game_screen_height_ratio.map(move |x| Value::new(ctx, x)),
@@ -819,6 +884,7 @@ impl BwScr {
             free_fow_sprites,
             free_images,
             free_orders,
+            client_sprite_pool,
             uses_new_join_param_variant,
             status_screen_funcs,
             original_status_screen_update,
@@ -827,6 +893,7 @@ impl BwScr {
             draw_graphic_layers,
             draw_image,
             software_cursor,
+            update_and_draw_particles,
             decide_cursor_type,
             tick_gated_work,
             delayed_control_activations,
@@ -881,6 +948,9 @@ impl BwScr {
             do_next_queued_order,
             order_attack_unit,
             check_unit_resources_and_supply,
+            check_order_requirements,
+            check_tech_use_requirements,
+            next_command_selected_unit,
             unit_cost_cache,
             step_game,
             update_unit_visibility,
@@ -899,6 +969,7 @@ impl BwScr {
             create_game_multiplayer,
             spawn_dialog,
             step_game_logic,
+            step_triggers,
             step_game_loop,
             print_text_addr,
             net_player_count_addr,

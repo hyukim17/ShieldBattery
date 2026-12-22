@@ -1,4 +1,5 @@
 import { ChannelPermissions, SbChannelId } from '../../common/chat'
+import { GraphicsDeviceLostInfo } from '../../common/games/game-status'
 import { GameRecordJson } from '../../common/games/games'
 import { TranslationLanguage } from '../../common/i18n'
 import { ClientLeagueUserChangeJson, LeagueId, LeagueJson } from '../../common/leagues/leagues'
@@ -14,6 +15,8 @@ import {
 } from '../../common/matchmaking'
 import { GameDefaultsPreset } from '../../common/settings/local-settings'
 import { SbUserId } from '../../common/users/sb-user-id'
+import { PunishFromReportOutcome, ReportRole } from '../games/report-punishments'
+import { GameReportReason } from '../gql/graphql'
 
 export enum DialogType {
   AcceptableUse = 'acceptableUse',
@@ -37,12 +40,14 @@ export enum DialogType {
   ChannelUnbanUser = 'channelUnbanUser',
   ChannelUserPermissions = 'channelUserPermissions',
   CreatePlaylist = 'createPlaylist',
+  DeleteAccount = 'deleteAccount',
   DeletePlaylist = 'deletePlaylist',
   DiscordActivityPrompt = 'discordActivityPrompt',
   Download = 'download',
   EmailVerification = 'emailVerification',
   ExternalLink = 'externalLink',
   GameVerificationFailed = 'gameVerificationFailed',
+  GraphicsDeviceLost = 'graphicsDeviceLost',
   FailedToAcceptMatch = 'failedToAcceptMatch',
   FindMatchSettings = 'findMatchSettings',
   BattleNetSettingsCopy = 'battleNetSettingsCopy',
@@ -65,6 +70,7 @@ export enum DialogType {
   NewsPostSettings = 'newsPostSettings',
   PostMatch = 'postMatch',
   PrivacyPolicy = 'privacyPolicy',
+  PunishFromReport = 'punishFromReport',
   RefundGamePoints = 'refundGamePoints',
   RemoveUserAvatar = 'removeUserAvatar',
   RenamePlaylist = 'renamePlaylist',
@@ -75,14 +81,15 @@ export enum DialogType {
   Rules = 'rules',
   Simple = 'simple',
   ShieldBatteryHealth = 'shieldBatteryHealth',
+  StaffNoteDeleteConfirmation = 'staffNoteDeleteConfirmation',
   StarcraftHealth = 'starcraftHealth',
   TermsOfService = 'termsOfService',
   TwitchRemoveLiveStreamConfirmation = 'twitchRemoveLiveStreamConfirmation',
 }
 
 type BaseDialogPayload<D, DataType = undefined> = DataType extends undefined
-  ? { type: D; initData?: undefined; keepOnTop?: boolean }
-  : { type: D; initData: DataType; keepOnTop?: boolean }
+  ? { type: D; initData?: undefined; keepOnTop?: boolean; keepOnDisconnect?: boolean }
+  : { type: D; initData: DataType; keepOnTop?: boolean; keepOnDisconnect?: boolean }
 
 type AcceptableUseDialogPayload = BaseDialogPayload<typeof DialogType.AcceptableUse>
 type AcceptMatchDialogPayload = BaseDialogPayload<typeof DialogType.AcceptMatch>
@@ -246,6 +253,7 @@ type CreatePlaylistDialogPayload = BaseDialogPayload<
     onCreated: (id: number, name: string) => void
   }
 >
+type DeleteAccountDialogPayload = BaseDialogPayload<typeof DialogType.DeleteAccount>
 type DeletePlaylistDialogPayload = BaseDialogPayload<
   typeof DialogType.DeletePlaylist,
   {
@@ -358,6 +366,10 @@ type GameVerificationFailedDialogPayload = BaseDialogPayload<
     matchmaking: boolean
   }
 >
+type GraphicsDeviceLostDialogPayload = BaseDialogPayload<
+  typeof DialogType.GraphicsDeviceLost,
+  GraphicsDeviceLostInfo
+>
 type MarkdownDialogPayload = BaseDialogPayload<
   typeof DialogType.Markdown,
   {
@@ -438,6 +450,19 @@ export type PostMatchDialogPayload = BaseDialogPayload<
   }
 >
 type PrivacyPolicyDialogPayload = BaseDialogPayload<typeof DialogType.PrivacyPolicy>
+type PunishFromReportDialogPayload = BaseDialogPayload<
+  typeof DialogType.PunishFromReport,
+  {
+    user: { id: SbUserId; name: string }
+    role: ReportRole
+    gameReportId: string
+    reportReason: GameReportReason
+    /** Whether the report is still pending, in which case the punishment can also resolve it. */
+    reportPending: boolean
+    /** Called once the punishment has been applied, after the dialog closes. */
+    onPunished: (outcome: PunishFromReportOutcome) => void
+  }
+>
 type RemoveUserAvatarDialogPayload = BaseDialogPayload<
   typeof DialogType.RemoveUserAvatar,
   {
@@ -498,6 +523,13 @@ type SimpleDialogPayload = BaseDialogPayload<
   }
 >
 type ShieldBatteryHealthDialogPayload = BaseDialogPayload<typeof DialogType.ShieldBatteryHealth>
+type StaffNoteDeleteConfirmationDialogPayload = BaseDialogPayload<
+  typeof DialogType.StaffNoteDeleteConfirmation,
+  {
+    /** Performs the deletion once the user confirms. */
+    onConfirm: () => void
+  }
+>
 type StarcraftHealthDialogPayload = BaseDialogPayload<typeof DialogType.StarcraftHealth>
 type TermsOfServiceDialogPayload = BaseDialogPayload<typeof DialogType.TermsOfService>
 type TwitchRemoveLiveStreamConfirmationDialogPayload = BaseDialogPayload<
@@ -532,6 +564,7 @@ export type DialogPayload =
   | ChannelTransferOwnershipDialogPayload
   | ChannelUnbanUserDialogPayload
   | CreatePlaylistDialogPayload
+  | DeleteAccountDialogPayload
   | DeletePlaylistDialogPayload
   | DiscordActivityPromptDialogPayload
   | DownloadDialogPayload
@@ -554,12 +587,14 @@ export type DialogPayload =
   | MapPreviewDialogPayload
   | MarkdownDialogPayload
   | GameVerificationFailedDialogPayload
+  | GraphicsDeviceLostDialogPayload
   | MatchCanceledDialogPayload
   | MatchmakingBannedDialogPayload
   | NewsPostDeleteConfirmationDialogPayload
   | NewsPostSettingsDialogPayload
   | PostMatchDialogPayload
   | PrivacyPolicyDialogPayload
+  | PunishFromReportDialogPayload
   | RefundGamePointsDialogPayload
   | RemoveUserAvatarDialogPayload
   | RenamePlaylistDialogPayload
@@ -570,6 +605,7 @@ export type DialogPayload =
   | RulesDialogPayload
   | SimpleDialogPayload
   | ShieldBatteryHealthDialogPayload
+  | StaffNoteDeleteConfirmationDialogPayload
   | StarcraftHealthDialogPayload
   | TermsOfServiceDialogPayload
   | TwitchRemoveLiveStreamConfirmationDialogPayload

@@ -1,3 +1,4 @@
+import { BanReasonKind } from '../../../common/users/ban-reasons'
 import { SbUserId } from '../../../common/users/sb-user-id'
 import { BanSource } from '../../../common/users/user-network'
 import db, { DbClient } from '../db'
@@ -10,7 +11,12 @@ export interface UserBanRow {
   startTime: Date
   endTime: Date
   bannedBy?: SbUserId
+  /** The text shown to the banned player as the reason, if any. */
   reason?: string
+  /** The preset the ban was given for. Absent for bans given a free-text reason (or none). */
+  reasonKind?: BanReasonKind
+  /** Admin-only notes about the ban (never shown to the user). */
+  adminNotes?: string
   source: BanSource
   /** The target of the ban that caused this one, when this account was banned as a linked one. */
   cascadedFrom?: SbUserId
@@ -31,6 +37,8 @@ export function toUserBanRow(dbRow: DbUserBanRow): UserBanRow {
     endTime: dbRow.end_time,
     bannedBy: dbRow.banned_by !== null ? dbRow.banned_by : undefined,
     reason: dbRow.reason ?? undefined,
+    reasonKind: dbRow.reason_kind ?? undefined,
+    adminNotes: dbRow.admin_notes ?? undefined,
     source: dbRow.source,
     cascadedFrom: dbRow.cascaded_from ?? undefined,
     gameId: dbRow.game_id ?? undefined,
@@ -49,8 +57,8 @@ export async function retrieveBanHistory(
   const { client, done } = await db(withClient)
   try {
     let query = sql`
-      SELECT id, user_id, start_time, end_time, banned_by, reason, source, cascaded_from, game_id,
-        game_report_id, unbanned_by, unbanned_at, unban_reason
+      SELECT id, user_id, start_time, end_time, banned_by, reason, reason_kind, admin_notes, source,
+        cascaded_from, game_id, game_report_id, unbanned_by, unbanned_at, unban_reason
       FROM user_bans
       WHERE user_id = ${userId}
       ORDER BY start_time DESC
@@ -70,7 +78,7 @@ export async function retrieveBanHistory(
 
 /**
  * Bans `users` together for the same cause. Every user other than `target` is recorded as banned
- * because of its link to `target`.
+ * because of its link to `target`, with the same reason and notes.
  */
 export async function banUsers(
   {
@@ -79,6 +87,8 @@ export async function banUsers(
     bannedBy,
     endTime,
     reason,
+    reasonKind,
+    adminNotes,
     source,
     gameId,
     gameReportId,
@@ -88,6 +98,8 @@ export async function banUsers(
     bannedBy?: SbUserId
     endTime: Date
     reason?: string
+    reasonKind?: BanReasonKind
+    adminNotes?: string
     source: BanSource
     gameId?: string
     gameReportId?: string
@@ -101,10 +113,10 @@ export async function banUsers(
   try {
     const result = await client.query(sql`
       INSERT INTO user_bans
-        (user_id, start_time, end_time, banned_by, reason, source, cascaded_from, game_id,
-         game_report_id)
-      SELECT t.*, ${source}, NULLIF(${target}::int4, t.user_id), ${gameId ?? null}::uuid,
-        ${gameReportId ?? null}::uuid
+        (user_id, start_time, end_time, banned_by, reason, reason_kind, admin_notes, source,
+         cascaded_from, game_id, game_report_id)
+      SELECT t.*, ${reasonKind ?? null}::text, ${adminNotes ?? null}::text, ${source},
+        NULLIF(${target}::int4, t.user_id), ${gameId ?? null}::uuid, ${gameReportId ?? null}::uuid
       FROM UNNEST(
         ${users}::int4[],
         ${new Array(users.length).fill(startDate)}::timestamp[],
@@ -198,4 +210,54 @@ export async function lockActiveBanUsers(
     ORDER BY id FOR UPDATE
   `)
   return [...new Set(result.rows.map(row => row.user_id))]
+}
+
+/** Returns the ban with the given ID, if there is one. */
+export async function getBanById(id: string, client: DbClient): Promise<UserBanRow | undefined> {
+  const result = await client.query<DbUserBanRow>(sql`
+    SELECT * FROM user_bans WHERE id = ${id}::uuid
+  `)
+  return result.rows.length ? toUserBanRow(result.rows[0]) : undefined
+}
+
+/**
+ * Returns when each of the given users' bans (lifted or not) started, and the user a ban was
+ * cascaded from if it was put on the account because of a linked account.
+ */
+export async function getBanStartTimes(
+  users: ReadonlyArray<SbUserId>,
+  client: DbClient,
+): Promise<Array<{ userId: SbUserId; startTime: Date; cascadedFrom?: SbUserId }>> {
+  const result = await client.query<{
+    user_id: SbUserId
+    start_time: Date
+    cascaded_from: SbUserId | null
+  }>(sql`
+    SELECT user_id, start_time, cascaded_from FROM user_bans WHERE user_id = ANY(${users}::int4[])
+  `)
+  return result.rows.map(row => ({
+    userId: row.user_id,
+    startTime: row.start_time,
+    cascadedFrom: row.cascaded_from ?? undefined,
+  }))
+}
+
+/**
+ * Returns the users banned by the same `banUsers` call as the ban `banId`, other than that ban's own
+ * user. `origin` is the target of that call: every ban it created has the same start time and is
+ * either the target's own or cascaded from the target.
+ */
+export async function getBanUsersFromSameAction(
+  { banId, origin }: { banId: string; origin: SbUserId },
+  client: DbClient,
+): Promise<SbUserId[]> {
+  const result = await client.query<{ user_id: SbUserId }>(sql`
+    SELECT user_id
+    FROM user_bans
+    WHERE start_time = (SELECT start_time FROM user_bans WHERE id = ${banId}::uuid)
+      AND (user_id = ${origin} OR cascaded_from = ${origin})
+      AND id <> ${banId}::uuid
+    ORDER BY user_id
+  `)
+  return result.rows.map(row => row.user_id)
 }

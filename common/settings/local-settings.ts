@@ -239,6 +239,13 @@ export interface CustomTeamColors {
 /** The highest rollback target a player can choose (see `LocalSettings.rollbackTarget`). */
 export const MAX_ROLLBACK_TARGET = 4
 
+/**
+ * The sizes ShieldBattery's in-game interface can be drawn at, in percent of its default size (see
+ * `LocalSettings.overlaySize`). The game offers the same list (`SIZE_PERCENTS` in
+ * `game/overlay-ui/src/kit/pixels.rs`) and ignores a size it doesn't offer.
+ */
+export const OVERLAY_SIZES: ReadonlyArray<number> = [80, 90, 100, 110]
+
 export interface LocalSettings extends ShieldBatteryAppSettings {
   runAppAtSystemStart: boolean
   runAppAtSystemStartMinimized: boolean
@@ -311,6 +318,12 @@ export interface LocalSettings extends ShieldBatteryAppSettings {
    */
   ffaSelfColor?: string
   /**
+   * How large ShieldBattery's in-game interface (its panels, dialogs and text over the game) is
+   * drawn, in percent of its default size: one of `OVERLAY_SIZES`. The game draws it no larger than
+   * the screen has room for.
+   */
+  overlaySize: number
+  /**
    * Whether the minimap terrain is hidden, toggled in-game with Tab. Matches the game's internal
    * flag (`true` means terrain is blanked on the minimap). Saved/restored across game launches.
    */
@@ -368,8 +381,9 @@ export interface LocalSettings extends ShieldBatteryAppSettings {
   emulateTurnRate24Delay: boolean
 
   /**
-   * Whether every game starts in SD graphics regardless of the saved HD graphics setting. The saved
-   * setting is untouched, so toggling HD in game still works and still persists.
+   * Whether every game the user plays in starts in SD graphics regardless of the saved HD graphics
+   * setting. Replays and games they observe are not affected. The saved setting is untouched, so
+   * toggling HD in game still works and still persists.
    */
   alwaysStartSd: boolean
 
